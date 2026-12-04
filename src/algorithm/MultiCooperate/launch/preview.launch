@@ -5,6 +5,12 @@
   <arg name="start_simulator" default="false"/>
   <arg name="show_target" default="false"/>
   <arg name="trial_file" default="$(arg data_dir)/trial.json"/>
+  <arg name="config_dir" default="$(find multi_cooperate)/config"/>
+  <arg name="trial_seed" default="100"/>
+  <arg name="trial_id" default="1"/>
+  <!-- param commands complete during launch loading, before ANY node starts. -->
+  <param name="/multi_cooperate/prepared_scene_id" type="str"
+         command="env PYTHONDONTWRITEBYTECODE=1 rosrun multi_cooperate prepare_preview.py --config &quot;$(arg config_dir)&quot; --aquaflow &quot;$(find aquaflow_stonefish)&quot; --scene &quot;$(arg scene_file)&quot; --scenario &quot;$(arg data_dir)/preview.scn&quot; --trial &quot;$(arg trial_file)&quot; --trial-seed &quot;$(arg trial_seed)&quot; --trial-id &quot;$(arg trial_id)&quot;"/>
   <include file="$(find stonefish_ros)/launch/simulator.launch" if="$(arg start_simulator)">
     <arg name="simulation_data" value="$(find aquaflow_stonefish)/model"/>
     <arg name="scenario_description" value="$(arg data_dir)/preview.scn"/>

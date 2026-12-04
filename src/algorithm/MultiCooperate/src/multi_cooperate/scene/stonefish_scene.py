@@ -3,7 +3,7 @@ import copy
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-def build_preview(scene, aquaflow_path, output):
+def build_preview(scene, aquaflow_path, output, dynamic=False):
     package = Path(aquaflow_path).resolve()
     root = ET.parse(package / "scenarios/Rock_SeaUrchin2.scn").getroot()
     for child in list(root.findall("include")):
@@ -27,10 +27,11 @@ def build_preview(scene, aquaflow_path, output):
         for look in model.findall("looks/look"):
             root.find("looks").append(copy.deepcopy(look))
         robot = model.find("robot")
-        robot.set("fixed","true")
+        robot.set("fixed","false" if dynamic else "true")
         # No control outputs or simulated sensor processing in a static preview.
         for node in list(robot):
-            if node.tag in ("sensor", "ros_subscriber", "ros_base_link_transforms"):
+            if ((not dynamic and node.tag in ("sensor", "ros_subscriber", "ros_base_link_transforms"))
+                    or (dynamic and node.tag == "sensor" and node.get("type") in ("camera", "depthcamera"))):
                 robot.remove(node)
         root.append(robot)
     # Resolve resources to portable ROS package URLs understood by the SCN parser;

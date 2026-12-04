@@ -1,0 +1,15 @@
+waypoint_tolerance: 0.10
+position_tolerance: 0.12
+yaw_tolerance: 0.12
+depth_tolerance: 0.10
+lookahead: 0.25
+position_gain: 1.0
+depth_gain: 1.0
+yaw_gain: 1.5
+max_vertical_speed: 0.2
+max_yaw_rate: 0.5
+robot_radius: 0.25
+safety_margin: 0.15
+avoidance_horizon: 2.0
+neighbor_range: 3.0
+max_speed: 0.5

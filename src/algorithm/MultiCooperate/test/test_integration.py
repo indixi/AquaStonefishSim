@@ -18,5 +18,16 @@ class SceneTest(unittest.TestCase):
             self.assertNotIn("$(arg",ET.tostring(root,encoding="unicode"))
             names=[x.get("name") for x in root.findall("looks/look")]
             self.assertEqual(len(names),len(set(names)))
+    def test_dynamic_model_retains_control_and_odometry(self):
+        scene={"robots":[{"name":n,"pose":[i,0,2,0]} for i,n in enumerate(["leader","follower_1","follower_2"])]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root=ET.parse(build_preview(scene,ROOT/"aquaflow_stonefish",pathlib.Path(tmp)/"mission.scn",dynamic=True)).getroot()
+            for robot in root.findall("robot"):
+                name=robot.get("name")
+                self.assertEqual(robot.get("fixed"),"false")
+                self.assertIsNotNone(robot.find("sensor[@type='odometry']"))
+                self.assertEqual(robot.find("ros_subscriber").get("thrusters"),"/"+name+"/setpoint/pwm")
+                self.assertIsNotNone(robot.find("ros_base_link_transforms"))
+
 if __name__ == "__main__": unittest.main()
 

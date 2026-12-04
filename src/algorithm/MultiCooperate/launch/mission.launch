@@ -1,0 +1,43 @@
+<launch>
+  <arg name="data_dir" default="$(env HOME)/.ros/multi_cooperate/mission"/>
+  <arg name="config_dir" default="$(find multi_cooperate)/config/mission"/>
+  <arg name="mission_file" default="$(find multi_cooperate)/config/mission.yaml"/>
+  <arg name="execution_file" default="$(find multi_cooperate)/config/execution.yaml"/>
+  <arg name="show_target" default="true"/>
+  <arg name="trial_seed" default="100"/>
+  <arg name="trial_id" default="1"/>
+  <arg name="scene_file" default="$(arg data_dir)/shared_scene.json"/>
+  <arg name="trial_file" default="$(arg data_dir)/trial.json"/>
+  <!-- This Stonefish bridge reads ROS wall time; it does not publish /clock. -->
+  <param name="use_sim_time" value="false"/>
+  <param name="/multi_cooperate/prepared_scene_id" type="str"
+         command="env PYTHONDONTWRITEBYTECODE=1 rosrun multi_cooperate prepare_preview.py --dynamic --config &quot;$(arg config_dir)&quot; --aquaflow &quot;$(find aquaflow_stonefish)&quot; --scene &quot;$(arg scene_file)&quot; --scenario &quot;$(arg data_dir)/mission.scn&quot; --trial &quot;$(arg trial_file)&quot; --trial-seed &quot;$(arg trial_seed)&quot; --trial-id &quot;$(arg trial_id)&quot;"/>
+  <include file="$(find stonefish_ros)/launch/simulator.launch">
+    <arg name="simulation_data" value="$(find aquaflow_stonefish)/model"/>
+    <arg name="scenario_description" value="$(arg data_dir)/mission.scn"/>
+    <arg name="simulation_rate" value="100"/>
+  </include>
+  <node pkg="multi_cooperate" type="mission_coordinator.py" name="mission_coordinator" ns="leader" output="screen" required="true">
+    <param name="scene_file" value="$(arg scene_file)"/><param name="mission_file" value="$(arg mission_file)"/>
+  </node>
+  <node pkg="multi_cooperate" type="target_evaluator.py" name="target_evaluator" output="screen" required="true">
+    <param name="scene_file" value="$(arg scene_file)"/><param name="trial_file" value="$(arg trial_file)"/>
+  </node>
+  <include file="$(find multi_cooperate)/launch/robot_execution.launch">
+    <arg name="robot" value="leader"/><arg name="scene_file" value="$(arg scene_file)"/>
+    <arg name="execution_file" value="$(arg execution_file)"/>
+  </include>
+  <include file="$(find multi_cooperate)/launch/robot_execution.launch">
+    <arg name="robot" value="follower_1"/><arg name="scene_file" value="$(arg scene_file)"/>
+    <arg name="execution_file" value="$(arg execution_file)"/>
+  </include>
+  <include file="$(find multi_cooperate)/launch/robot_execution.launch">
+    <arg name="robot" value="follower_2"/><arg name="scene_file" value="$(arg scene_file)"/>
+    <arg name="execution_file" value="$(arg execution_file)"/>
+  </include>
+  <node pkg="multi_cooperate" type="visualization_node.py" name="search_visualization" output="screen" required="true">
+    <param name="scene_file" value="$(arg scene_file)"/><param name="show_target" value="$(arg show_target)"/>
+    <param name="trial_file" value="$(arg trial_file)"/><param name="live" value="true"/>
+  </node>
+  <node pkg="rviz" type="rviz" name="search_rviz" args="-d $(find multi_cooperate)/rviz/search_preview.rviz"/>
+</launch>

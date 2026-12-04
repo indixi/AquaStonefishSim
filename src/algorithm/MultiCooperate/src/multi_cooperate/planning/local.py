@@ -3,9 +3,10 @@ import math
 from multi_cooperate.planning.transit import route_transit
 from multi_cooperate.planning.coverage import plan_coverage
 from multi_cooperate.scene.storage import validate_scene
+from multi_cooperate.regions.geometry import inside, number
 
 
-def plan_robot(scene, name, decision):
+def plan_robot(scene, name, decision, start_pose=None):
     validate_scene(scene)
     robots = {r["name"]: r for r in scene["robots"]}
     docks = {d["id"]: d for d in scene["rendezvous"]}
@@ -27,7 +28,14 @@ def plan_robot(scene, name, decision):
         )
         coverage.append(dict(segment, region_id=rid))
     dock = docks[decision["rendezvous_id"]]["poses"][name][:2]
-    starts = [robots[name]["pose"][:2]] + [p["exit"] for p in coverage]
+    origin = robots[name]["pose"] if start_pose is None else start_pose
+    if (
+        len(origin) != 4
+        or not all(map(number, origin))
+        or not inside(origin, scene["bounds"])
+    ):
+        raise ValueError("invalid actual start pose")
+    starts = [list(origin[:2])] + [p["exit"] for p in coverage]
     ends = [p["entry"] for p in coverage] + [dock]
     transit = []
     for start, end in zip(starts, ends):

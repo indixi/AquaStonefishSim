@@ -28,6 +28,27 @@ Visualization Manager:
       Name: Four modes catalog (toggle namespaces)
       Enabled: false
       Marker Topic: /leader/planning/modes
+    - Class: rviz/Path
+      Name: leader actual trajectory
+      Enabled: true
+      Topic: /leader/planning/actual
+      Color: 26; 178; 255
+      Line Style: Lines
+      Line Width: 0.02
+    - Class: rviz/Path
+      Name: follower_1 actual trajectory
+      Enabled: true
+      Topic: /follower_1/planning/actual
+      Color: 255; 128; 26
+      Line Style: Lines
+      Line Width: 0.02
+    - Class: rviz/Path
+      Name: follower_2 actual trajectory
+      Enabled: true
+      Topic: /follower_2/planning/actual
+      Color: 153; 76; 255
+      Line Style: Lines
+      Line Width: 0.02
   Views:
     Current:
       Class: rviz/TopDownOrtho

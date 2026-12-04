@@ -1,0 +1,37 @@
+<launch>
+  <arg name="robot"/><arg name="scene_file"/><arg name="execution_file"/>
+  <group ns="$(arg robot)">
+    <node pkg="multi_cooperate" type="robot_executor.py" name="executor" output="screen" required="true">
+      <param name="robot" value="$(arg robot)"/><param name="scene_file" value="$(arg scene_file)"/>
+      <param name="execution_file" value="$(arg execution_file)"/>
+    </node>
+    <node pkg="robot_control" type="cascaded_pid_tracker.py" name="cascaded_pid_tracker" output="screen" required="true">
+      <rosparam command="load" file="$(find robot_control)/config/bricsbot_cascade_pid.yaml"/>
+      <param name="vehicle_name" value="$(arg robot)"/>
+      <param name="reference_mode" value="velocity"/>
+      <param name="reference_topic" value="/$(arg robot)/control/reference_pose"/>
+      <param name="velocity_reference_topic" value="/$(arg robot)/control/reference_velocity"/>
+      <remap from="/controller/generalized_force" to="/$(arg robot)/controller/generalized_force"/>
+      <remap from="/aquaflow/tracking_error/x_body_m" to="/$(arg robot)/aquaflow/tracking_error/x_body_m"/>
+      <remap from="/aquaflow/tracking_error/y_body_m" to="/$(arg robot)/aquaflow/tracking_error/y_body_m"/>
+      <remap from="/aquaflow/tracking_error/yaw_rad" to="/$(arg robot)/aquaflow/tracking_error/yaw_rad"/>
+      <remap from="/aquaflow/tracking_error/xy_norm_m" to="/$(arg robot)/aquaflow/tracking_error/xy_norm_m"/>
+      <remap from="/aquaflow/cascade_pid/velocity_reference/x" to="/$(arg robot)/aquaflow/cascade_pid/velocity_reference/x"/>
+      <remap from="/aquaflow/cascade_pid/velocity_reference/y" to="/$(arg robot)/aquaflow/cascade_pid/velocity_reference/y"/>
+      <remap from="/aquaflow/cascade_pid/velocity_reference/z" to="/$(arg robot)/aquaflow/cascade_pid/velocity_reference/z"/>
+      <remap from="/aquaflow/cascade_pid/velocity_reference/yaw_rate" to="/$(arg robot)/aquaflow/cascade_pid/velocity_reference/yaw_rate"/>
+      <remap from="/aquaflow/cascade_pid/velocity_error/x" to="/$(arg robot)/aquaflow/cascade_pid/velocity_error/x"/>
+      <remap from="/aquaflow/cascade_pid/velocity_error/y" to="/$(arg robot)/aquaflow/cascade_pid/velocity_error/y"/>
+      <remap from="/aquaflow/cascade_pid/velocity_error/z" to="/$(arg robot)/aquaflow/cascade_pid/velocity_error/z"/>
+      <remap from="/aquaflow/cascade_pid/velocity_error/yaw_rate" to="/$(arg robot)/aquaflow/cascade_pid/velocity_error/yaw_rate"/>
+      <remap from="/aquaflow/cascade_pid/time/state_age_s" to="/$(arg robot)/aquaflow/cascade_pid/time/state_age_s"/>
+      <remap from="/aquaflow/cascade_pid/time/reference_age_s" to="/$(arg robot)/aquaflow/cascade_pid/time/reference_age_s"/>
+      <remap from="/aquaflow/tracking_error_markers" to="/$(arg robot)/aquaflow/tracking_error_markers"/>
+      <remap from="/aquaflow/tracking_target_markers" to="/$(arg robot)/aquaflow/tracking_target_markers"/>
+    </node>
+    <node pkg="aquaflow_stonefish" type="brics6_thruster_allocator.py" name="allocator" output="screen" required="true">
+      <param name="vehicle_name" value="$(arg robot)"/><param name="enabled" value="true"/>
+      <remap from="/controller/generalized_force" to="/$(arg robot)/controller/generalized_force"/>
+    </node>
+  </group>
+</launch>

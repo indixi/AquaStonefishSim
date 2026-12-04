@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Per-robot local planning, route execution and neighbor-only avoidance."""
+import json
+import math
+import threading
+from pathlib import Path
+import yaml
+import rospy
+from geometry_msgs.msg import TwistStamped,PoseStamped
+from nav_msgs.msg import Odometry,Path as RosPath
+from std_msgs.msg import String,Bool
+from visualization_msgs.msg import MarkerArray,Marker
+from multi_cooperate.interfaces import load_scene
+from multi_cooperate.execution.follower import RouteExecutor
+from multi_cooperate.visualization.markers import plan_markers,PALETTE
+
+def state(msg):
+    p=msg.pose.pose.position;q=msg.pose.pose.orientation
+    yaw=math.atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z))
+    v=msg.twist.twist.linear;c,s=math.cos(yaw),math.sin(yaw)
+    return [p.x,p.y,p.z,yaw],[c*v.x-s*v.y,s*v.x+c*v.y]
+
+class ExecutorNode:
+    def __init__(self):
+        self.scene=load_scene(rospy.get_param("~scene_file"));self.name=rospy.get_param("~robot")
+        self.config=yaml.safe_load(Path(rospy.get_param("~execution_file")).read_text(encoding="utf-8"))
+        self.names=[r["name"] for r in self.scene["robots"]]
+        self.lock=threading.RLock();self.odom={};self.pending=None;self.executor=None
+        self.current_round=None;self.arrived=False;self.found=False;self.stopped=False;self.terminal_hold=False;self.error=None
+        self.last_time=None;self.last_status=0.0;self.track=RosPath();self.track.header.frame_id="world_ned"
+        self.velocity=rospy.Publisher("control/reference_velocity",TwistStamped,queue_size=1)
+        self.status=rospy.Publisher("mission/status",String,queue_size=1,latch=True)
+        self.markers=rospy.Publisher("planning/markers",MarkerArray,queue_size=1,latch=True)
+        self.actual=rospy.Publisher("planning/actual",RosPath,queue_size=1,latch=True)
+        self.subs=[rospy.Subscriber("/"+name+"/odometry",Odometry,self.observe,callback_args=name,queue_size=1) for name in self.names]
+        self.subs.extend([rospy.Subscriber("mission/decision",String,self.decide),rospy.Subscriber("mission/found",Bool,self.detect),rospy.Subscriber("/multi_cooperate/mission/stop",String,self.stop)])
+        self.timer=rospy.Timer(rospy.Duration(0.05),self.tick);rospy.on_shutdown(self.shutdown)
+    def observe(self,msg,name):
+        with self.lock:
+            self.odom[name]=msg
+            if name==self.name:
+                p=PoseStamped();p.header=msg.header;p.pose=msg.pose.pose
+                if not self.track.poses or math.hypot(p.pose.position.x-self.track.poses[-1].pose.position.x,p.pose.position.y-self.track.poses[-1].pose.position.y)>.05:
+                    self.track.poses.append(p);self.track.poses=self.track.poses[-4000:]
+    def decide(self,msg):
+        with self.lock:
+            d=json.loads(msg.data)
+            if d.get("round_id")!=self.current_round:self.pending=d
+    def detect(self,msg):
+        with self.lock:self.found=self.found or msg.data
+    def stop(self,msg):
+        with self.lock:
+            if msg.data not in ("complete", "failed"):return
+            # Completion is a coordinator decision, independent of local drift
+            # between publishing arrival and receiving this terminal message.
+            self.terminal_hold=msg.data=="complete"
+            self.stopped=True
+    def publish_velocity(self,v,pose,now):
+        c,s=math.cos(pose[3]),math.sin(pose[3])
+        out=TwistStamped();out.header.stamp=now;out.header.frame_id=self.name+"/base_link"
+        out.twist.linear.x=c*v[0]+s*v[1];out.twist.linear.y=-s*v[0]+c*v[1]
+        out.twist.linear.z=v[2];out.twist.angular.z=v[3];self.velocity.publish(out)
+    def tick(self,event):
+        with self.lock:
+            now=rospy.Time.now();t=now.to_sec();own=self.odom.get(self.name)
+            if own is None:return
+            pose,velocity=state(own)
+            fresh=lambda msg:msg.header.stamp.to_sec()>0 and -.02<=t-msg.header.stamp.to_sec()<=.3
+            if any(name not in self.odom or not fresh(self.odom[name]) for name in self.names):
+                self.publish_velocity([0,0,0,0],pose,now);self.last_time=t;return
+            dt=.05 if self.last_time is None else t-self.last_time;self.last_time=t
+            if dt<=0 or dt>.25:self.publish_velocity([0,0,0,0],pose,now);return
+            try:
+                if self.error and self.pending is None:
+                    self.publish_velocity([0,0,0,0],pose,now);return
+                if self.pending is not None and not self.stopped:
+                    decision=self.pending;self.pending=None;self.current_round=decision["round_id"]
+                    self.executor=RouteExecutor(self.scene,self.name,decision,pose,self.config)
+                    self.error=None;self.arrived=False
+                    clear=Marker();clear.action=Marker.DELETEALL
+                    self.markers.publish(MarkerArray(markers=[clear]))
+                    self.markers.publish(plan_markers(self.executor.plan,self.scene["depth"],PALETTE[self.names.index(self.name)%4]))
+                neighbors=[]
+                for name,msg in self.odom.items():
+                    if name!=self.name:
+                        p,v=state(msg);neighbors.append(dict(name=name,position=p[:2],velocity=v))
+                if self.executor is None:
+                    self.publish_velocity([0,0,0,0],pose,now);return
+                if self.stopped and not self.terminal_hold:
+                    # Stop on failure without advancing the route.
+                    self.publish_velocity([0,0,0,0],pose,now);return
+                result=self.executor.update(pose,velocity,neighbors,dt)
+                self.arrived=result["arrived"]
+                self.publish_velocity(result["velocity"],pose,now)
+                if t-self.last_status>.2:
+                    payload=dict(round_id=self.current_round,phase=result["phase"],arrived=result["arrived"])
+                    if result["arrived"]:payload["found"]=self.found
+                    self.status.publish(String(data=json.dumps(payload)))
+                    self.track.header.stamp=now;self.actual.publish(self.track);self.last_status=t
+            except (ValueError,KeyError,TypeError) as e:
+                self.error=str(e);self.publish_velocity([0,0,0,0],pose,now)
+                self.status.publish(String(data=json.dumps(dict(round_id=self.current_round,phase="error",arrived=False,error=self.error))))
+                rospy.logerr_throttle(2,"%s execution error: %s",self.name,self.error)
+    def shutdown(self):
+        try:self.velocity.publish(TwistStamped())
+        except rospy.ROSException:pass
+if __name__=="__main__":
+    rospy.init_node("robot_executor");node=ExecutorNode();rospy.spin()
