@@ -4,9 +4,12 @@ One frame on the light:
 
     OFF x guard | (sync, OFF) x preamble_pairs | data symbols | OFF x guard
 
-The receiver anchors on the first OFF->sync edge, checks the whole preamble
-pattern, then votes each data symbol from the middle of its time slot.
-Data symbols are never OFF, so the preamble cannot appear inside data.
+The receiver anchors on a credible non-sync->sync edge, checks the whole
+preamble, then votes data symbols from the middle of each time slot.
+UNKNOWN observations are treated as OFF before synchronization and voting.
+Receive-side non-sync preamble slots also tolerate background colors.
+This tolerance permits false sync candidates inside data; frame validation
+and CRC reduce erroneous delivery, but do not guarantee unique delimiters.
 """
 from collections import Counter,deque
 from dataclasses import dataclass
@@ -69,6 +72,7 @@ class Receiver:
     def __init__(self,codec,frames,timing):
         self.codec,self.frames,self.timing=codec,frames,timing
         self.errors=0;self.last_error=""
+        self.sync_candidates_seen=0;self.sync_rejections=0;self.frames_received=0
         self.reset()
 
     def reset(self):
@@ -81,8 +85,17 @@ class Receiver:
         valid=[symbol for symbol,confidence in samples if symbol in allowed and confidence>=self.timing.confidence]
         if len(valid)<self.timing.min_samples:return None
         symbol,count=Counter(valid).most_common(1)[0]
-        if count/max(1,len(samples))<self.timing.vote_fraction:return None
+        # OFF (including normalized UNKNOWN) is contrary evidence in DATA.
+        # Other low-confidence observations do not participate in the vote.
+        judged=sum(confidence>=self.timing.confidence for symbol,confidence in samples)
+        if count/max(1,judged)<self.timing.vote_fraction:return None
         return symbol
+
+    def _preamble_slot(self,start,end,sync):
+        samples=[(s,c) for t,s,c in self.history if start<=t<=end]
+        if len(samples)<self.timing.min_samples:return False
+        matching=sum((s==self.codec.sync_symbol and c>=self.timing.confidence)==sync for s,c in samples)
+        return matching/len(samples)>=self.timing.vote_fraction
 
     def _error(self,detail):
         self.errors+=1;self.last_error=detail;self.reset()
@@ -90,27 +103,32 @@ class Receiver:
     def observe(self,now,symbol,confidence=1.0):
         if not math.isfinite(now) or not math.isfinite(confidence):
             return None
+        # Project semantics: UNKNOWN means OFF, even when the classifier has
+        # zero color confidence. This is an OFF decision, not a color vote.
+        if symbol==UNKNOWN:symbol,confidence=OFF,1.0
         if self.history and now<self.history[-1][0]:
             self._error("observation time moved backwards")
         self.history.append((now,symbol,confidence))
         period=self.timing.period
         preamble=2*self.timing.preamble_pairs
         if self.body_start is None:
-            if confidence>=self.timing.confidence and symbol!=UNKNOWN:
-                if symbol==self.codec.sync_symbol and self._last_symbol==OFF:
+            if confidence>=self.timing.confidence:
+                if symbol==self.codec.sync_symbol and self._last_symbol is not None and self._last_symbol!=self.codec.sync_symbol:
                     self.candidates.append((now+self._last_time)*.5)
+                    self.sync_candidates_seen+=1
                 self._last_symbol=symbol;self._last_time=now
             for anchor in list(self.candidates):
                 if now<anchor+(preamble-.15)*period:continue
-                expected=(self.codec.sync_symbol,OFF)*self.timing.preamble_pairs
-                good=all(self._vote(anchor+(i+self.timing.edge_margin)*period,
-                                    anchor+(i+1-self.timing.edge_margin)*period,
-                                    {OFF,self.codec.sync_symbol})==state
-                         for i,state in enumerate(expected))
+                # Paper IV-C: off slots require non-sync observations, allowing
+                # other colors/UNKNOWN from ambient light; validate every slot.
+                good=all(self._preamble_slot(anchor+(i+self.timing.edge_margin)*period,
+                                            anchor+(i+1-self.timing.edge_margin)*period,i%2==0)
+                         for i in range(preamble))
                 self.candidates.remove(anchor)
                 if good:
                     self.body_start=anchor+preamble*period;self.candidates=[]
                     break
+                self.sync_rejections+=1
             if self.body_start is None:
                 cutoff=now-(preamble+2)*period
                 while self.history and self.history[0][0]<cutoff:self.history.popleft()
@@ -128,6 +146,7 @@ class Receiver:
                     if any(c!="0" for c in self.bits[self.expected:]):
                         raise FrameError("nonzero symbol padding")
                     frame=self.frames.decode(self.bits[:self.expected])
+                    self.frames_received+=1
                     self.reset();return frame
             except ValueError as error:
                 self._error(str(error));return None

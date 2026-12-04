@@ -88,6 +88,7 @@ class LeaderSession:
         self.frames={name:pack(codec.for_robot(name).encode_task(d),self.round_id%3) for name,d in decisions.items()}
         self.index=0;self.frame_index=0;self.read_index=0;self.reply_assembler=Assembler()
         self.state="idle";self.error="";self.reports={};self.pending=None;self.requests=[];self.sequence=0
+        self.failed_request=None
     def start(self):
         if self.state!="idle":raise ValueError("session already started")
         try:self.local.accept_local(self.decisions[self.local_name])
@@ -106,6 +107,7 @@ class LeaderSession:
     def drain_requests(self):
         requests=self.requests;self.requests=[];return requests
     def fail(self,reason):
+        if self.pending is not None:self.failed_request=deepcopy(self.pending)
         self.state="failed";self.error=str(reason);self.pending=None;self.requests=[]
     def on_event(self,kind,request_id,peer_id,bits="",detail=""):
         pending=self.pending

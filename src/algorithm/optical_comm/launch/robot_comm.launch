@@ -3,6 +3,7 @@
   <arg name="vehicle_name"/>
   <arg name="node_id"/>
   <arg name="role"/>
+  <arg name="exposure_compensation_ev" default=""/>
   <arg name="profile_file" default=""/>
   <arg name="codec" default=""/>
   <node pkg="optical_comm" type="optical_comm_node.py" ns="$(arg vehicle_name)"
@@ -17,5 +18,6 @@
     <param name="vehicle_name" value="$(arg vehicle_name)"/>
     <param name="node_id" value="$(arg node_id)"/>
     <param name="role" value="$(arg role)"/>
+    <param name="exposure_compensation_ev" type="double" value="$(arg exposure_compensation_ev)" if="$(eval arg('exposure_compensation_ev') != '')"/>
   </node>
 </launch>

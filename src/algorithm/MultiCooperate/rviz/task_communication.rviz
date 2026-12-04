@@ -1,0 +1,55 @@
+Panels:
+- Class: rviz/Displays
+  Name: Displays
+Visualization Manager:
+  Class: ''
+  Global Options:
+    Background Color: 24; 30; 42
+    Fixed Frame: world_ned
+    Frame Rate: 30
+  Displays:
+  - Class: rviz/MarkerArray
+    Name: Scene regions probabilities rendezvous
+    Enabled: true
+    Marker Topic: /multi_cooperate/scene
+  - Class: rviz/MarkerArray
+    Name: leader local paths
+    Enabled: true
+    Marker Topic: /leader/planning/markers
+  - Class: rviz/MarkerArray
+    Name: follower_1 local paths
+    Enabled: true
+    Marker Topic: /follower_1/planning/markers
+  - Class: rviz/MarkerArray
+    Name: follower_2 local paths
+    Enabled: true
+    Marker Topic: /follower_2/planning/markers
+  - Class: rviz/Image
+    Name: leader receive camera (render exposure)
+    Enabled: true
+    Image Topic: /leader/rgb/image_color
+    Queue Size: 2
+    Transport Hint: raw
+  - Class: rviz/Image
+    Name: follower_1 receive camera (render exposure)
+    Enabled: true
+    Image Topic: /follower_1/rgb/image_color
+    Queue Size: 2
+    Transport Hint: raw
+  - Class: rviz/Image
+    Name: follower_2 receive camera (render exposure)
+    Enabled: true
+    Image Topic: /follower_2/rgb/image_color
+    Queue Size: 2
+    Transport Hint: raw
+  Views:
+    Current:
+      Class: rviz/TopDownOrtho
+      Name: Top view
+      Scale: 65
+      X: 0
+      Y: 0
+      Angle: 0
+Window Geometry:
+  Width: 1400
+  Height: 900

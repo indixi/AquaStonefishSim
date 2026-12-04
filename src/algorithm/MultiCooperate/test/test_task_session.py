@@ -57,6 +57,7 @@ class SessionTests(unittest.TestCase):
             l=self.leader();l.start();w=l.drain_requests()[0]
             l.on_event(kind,w["request_id"],w["peer_id"],detail="lost")
             self.assertEqual(l.state,"failed")
+            self.assertEqual(l.failed_request,w)
         e=self.nodes["follower_1"]
         e.dispatch=lambda d:(_ for _ in ()).throw(ValueError("no route"))
         l=self.leader();l.start()

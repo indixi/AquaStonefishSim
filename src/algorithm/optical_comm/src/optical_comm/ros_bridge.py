@@ -18,13 +18,19 @@ class OpticalCommNode:
         import rospy
         from cv_bridge import CvBridge,CvBridgeError
         from sensor_msgs.msg import Image
-        from std_msgs.msg import String
+        from std_msgs.msg import String,Float64
         from optical_comm.msg import CommRequest,CommEvent
         self.ros=rospy;self.String=String;self.EventMessage=CommEvent;self.CvBridgeError=CvBridgeError
         self.lock=threading.RLock();self.clock=MonotonicClock();self.cv=CvBridge()
         self.vehicle=rospy.get_param("~vehicle_name")
         self.node_id=int(rospy.get_param("~node_id"))
         self.role=rospy.get_param("~role")
+        self.expected_exposure_ev=rospy.get_param("~exposure_compensation_ev",None)
+        if self.expected_exposure_ev is not None:
+            if (type(self.expected_exposure_ev) not in (int,float) or not math.isfinite(self.expected_exposure_ev)
+                    or not -12<=self.expected_exposure_ev<=12):
+                raise ValueError("exposure_compensation_ev must be finite EV in [-12,12]")
+        self.applied_exposure_ev=None
         self.codec=make_codec(rospy.get_param("~codec","blue_green_2bit"))
         self.timing=Timing(**rospy.get_param("~timing",{}))
         self.turnaround=float(rospy.get_param("~turnaround_symbols",self.timing.guard_symbols+1))*self.timing.period
@@ -52,10 +58,13 @@ class OpticalCommNode:
         self._settle_until=self.clock.now()+settle
         self._next_tx_at=0.;self._active_frame=None;self._was_ready=False
         self._last_status=-math.inf;self._last_observation=-math.inf
+        self._last_image_at=None;self._last_symbol="UNKNOWN";self._last_received_frame=None
+        self._image_count=0;self._image_window_start=self.clock.now();self._camera_fps=0.0
         self.events=rospy.Publisher("~event",CommEvent,queue_size=50)
         self.status=rospy.Publisher("~state",String,queue_size=1,latch=True)
         self.observations=rospy.Publisher("~observation",String,queue_size=1)
         self.image_sub=rospy.Subscriber("/"+self.vehicle+"/rgb/image_color",Image,self._image,queue_size=1,buff_size=2**22)
+        self.exposure_sub=rospy.Subscriber("/"+self.vehicle+"/rgb/exposure_compensation_ev",Float64,self._exposure,queue_size=1)
         self.request_sub=rospy.Subscriber("~request",CommRequest,self._request,queue_size=20)
         self.timer=rospy.Timer(rospy.Duration(1/hz),self._tick)
         rospy.on_shutdown(self._shutdown)
@@ -65,7 +74,18 @@ class OpticalCommNode:
 
     @property
     def ready(self):
-        return self.led.ready and self.vision.ready and self.clock.now()>=self._settle_until
+        exposure_ready=(self.expected_exposure_ev is None or
+                        self.applied_exposure_ev is not None and
+                        abs(self.applied_exposure_ev-self.expected_exposure_ev)<1e-5)
+        return exposure_ready and self.led.ready and self.vision.ready and self.clock.now()>=self._settle_until
+
+    def _exposure(self,message):
+        with self.lock:
+            value=float(message.data)
+            value=value if math.isfinite(value) else None
+            if value!=self.applied_exposure_ev:
+                self.applied_exposure_ev=value
+                self.vision.reset_background()
 
     def _publish_event(self,kind,request_id="",peer=0,bits="",detail=""):
         msg=self.EventMessage()
@@ -76,13 +96,17 @@ class OpticalCommNode:
 
     def _flush(self):
         for event in self.protocol.drain_events():
+            if event.kind in ("RETRY","FAILED"):
+                self.ros.logwarn("Optical %s %s peer=%s request=%s: %s; last_symbol=%s rx_errors=%d rx_last_error=%s camera_fps=%.1f",
+                                 self.vehicle,event.kind,event.peer_id,event.request_id,event.detail,
+                                 self._last_symbol,self.rx.errors,self.rx.last_error,self._camera_fps)
             self._publish_event(event.kind,event.request_id,event.peer_id,event.bits,event.detail)
 
     def _request(self,message):
         with self.lock:
             request_id=message.request_id or uuid.uuid4().hex[:12]
             try:
-                if not self.ready:raise ValueError("not ready: need patched light backend and idle-camera background")
+                if not self.ready:raise ValueError("not ready: need light backend, requested camera exposure and idle-camera background")
                 names={1:"WRITE",2:"READ",3:"PROVIDE"}
                 operation=names.get(message.operation)
                 if operation is None:raise ValueError("unknown operation")
@@ -102,10 +126,16 @@ class OpticalCommNode:
             self.ros.logwarn_throttle(5,"Optical image conversion failed: "+str(error));return
         with self.lock:
             now=self.clock.now()
+            self._last_image_at=now;self._image_count+=1
+            elapsed=now-self._image_window_start
+            if elapsed>=1.0:
+                self._camera_fps=self._image_count/elapsed
+                self._image_count=0;self._image_window_start=now
             if now<self._settle_until or self.tx.busy:
                 return
             try:
                 observation=self.vision.classify(image)
+                self._last_symbol=observation.symbol
             except ValueError as error:
                 self.ros.logwarn_throttle(5,"Optical image rejected: "+str(error));return
             if now-self._last_observation>=.2:
@@ -117,6 +147,7 @@ class OpticalCommNode:
             if self.rx.errors!=previous_errors:
                 self._publish_event("RX_REJECTED",detail=self.rx.last_error)
             if frame is not None:
+                self._last_received_frame={"kind":frame.kind.name,"address":frame.address,"payload_bits":len(frame.bits)}
                 self._next_tx_at=max(self._next_tx_at,now+self.turnaround)
                 self.protocol.receive(frame,now)
                 self._flush()
@@ -158,9 +189,15 @@ class OpticalCommNode:
                        "appearance_supported":self.led.capabilities,"rx_errors":self.rx.errors,
                        "rx_phase":"RECEIVING_FRAME" if self.rx.body_start is not None else "SEARCHING_SYNC",
                        "rx_pending_sync":len(self.rx.candidates),"rx_last_error":self.rx.last_error,
+                       "sync_candidates_seen":self.rx.sync_candidates_seen,"sync_rejections":self.rx.sync_rejections,
+                       "frames_received":self.rx.frames_received,
                        "vision_mode":self.vision_mode,"vision_min_pixels":self.vision.min_pixels,
                        "vision_high_thresholds":getattr(self.vision,"high_thresholds",{}),
                        "vision_hue_centers":getattr(self.vision,"centers",{}),
+                       "camera_fps":self._camera_fps,
+                       "image_age":None if self._last_image_at is None else now-self._last_image_at,
+                       "last_symbol":self._last_symbol,"last_received_frame":self._last_received_frame,
+                       "exposure_expected_ev":self.expected_exposure_ev,"exposure_applied_ev":self.applied_exposure_ev,
                        "operation_wait_bound":self.operation_wait_bound}
                 self.status.publish(self.String(data=json.dumps(state)))
                 self._last_status=now

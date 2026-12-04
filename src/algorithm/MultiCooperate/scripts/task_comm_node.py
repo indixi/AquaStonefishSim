@@ -111,6 +111,7 @@ class TaskCommNode:
                 if self.session:
                     payload.update(state=self.session.state,error=self.session.error or self.error,reports=self.session.reports)
                     if self.session.pending:payload["pending"]={k:self.session.pending[k] for k in ("operation","peer_id","request_id")}
+                    if self.session.failed_request:payload["failed_request"]={k:self.session.failed_request[k] for k in ("operation","peer_id","request_id")}
                 else:
                     report=self.endpoint.report
                     payload["state"]="failed" if report and report["failed"] else ("planned" if report and report["planned"] else "waiting_task")

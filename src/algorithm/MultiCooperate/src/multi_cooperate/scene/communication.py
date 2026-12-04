@@ -12,7 +12,9 @@ from multi_cooperate.task_encoding.codec import TaskCodec
 from multi_cooperate.task_encoding.fragments import pack
 from .stonefish_scene import build_preview
 
-def prepare_communication(config_dir,mission_file,aquaflow,data_dir,round_id=1,led_illuminance=500.0):
+def prepare_communication(config_dir,mission_file,aquaflow,data_dir,round_id=1,led_illuminance=500.0,exposure_ev=-2.0):
+    if type(exposure_ev) not in (int,float) or not math.isfinite(exposure_ev) or not -12<=exposure_ev<=12:
+        raise ValueError("camera exposure compensation must be finite EV in [-12,12]")
     if not math.isfinite(led_illuminance) or led_illuminance<=0:raise ValueError("invalid LED illuminance")
     if type(round_id) is not int or not 1<=round_id<=31:raise ValueError("round_id must be 1..31")
     config_dir=Path(config_dir);data_dir=Path(data_dir);aquaflow=Path(aquaflow)
@@ -53,6 +55,9 @@ def prepare_communication(config_dir,mission_file,aquaflow,data_dir,round_id=1,l
             for old in list(looks):
                 if old.get("name")==look.get("name"):looks.remove(old)
             looks.append(copy.deepcopy(look))
-        robot=model.find("robot");robot.set("fixed","true");root.append(robot)
+        robot=model.find("robot");robot.set("fixed","true")
+        for camera in robot.findall("sensor[@type='camera']"):
+            ET.SubElement(camera,"ros_exposure",compensation_ev=str(float(exposure_ev)))
+        root.append(robot)
     ET.ElementTree(root).write(output,encoding="utf-8",xml_declaration=True)
     return catalog["catalog_id"]

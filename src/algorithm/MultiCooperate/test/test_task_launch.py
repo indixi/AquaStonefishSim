@@ -48,6 +48,26 @@ class TaskLaunchTests(unittest.TestCase):
                         angle=math.atan2(p[1]-eye[1],p[0]-eye[0])-yaw
                         self.assertLess(abs(math.atan2(math.sin(angle),math.cos(angle))),limit)
 
+    def test_camera_exposure_is_in_scene_and_has_three_rviz_images(self):
+        with tempfile.TemporaryDirectory() as d:
+            args=(PACKAGE/"config/communication",PACKAGE/"config/mission.yaml",AQUAFLOW,d)
+            prepare_communication(*args,exposure_ev=-3.0)
+            root=ET.parse(Path(d)/"task_communication.scn").getroot()
+            for robot in root.findall("robot"):
+                camera=robot.find("sensor[@type='camera']")
+                self.assertEqual(float(camera.find("ros_exposure").get("compensation_ev")),-3.0)
+            with self.assertRaises(ValueError):prepare_communication(*args,exposure_ev=float("nan"))
+        import yaml
+        view=yaml.safe_load((PACKAGE/"rviz/task_communication.rviz").read_text())
+        images=[v for v in view["Visualization Manager"]["Displays"] if v["Class"]=="rviz/Image"]
+        self.assertEqual({v["Image Topic"] for v in images},{"/"+n+"/rgb/image_color" for n in ("leader","follower_1","follower_2")})
+        self.assertTrue(all(v["Enabled"] for v in images))
+        launch=ET.parse(PACKAGE/"launch/task_communication.launch").getroot()
+        self.assertIn("task_communication.rviz",launch.find("node[@pkg='rviz']").get("args"))
+        for include in launch.findall("include"):
+            if "robot_comm.launch" in include.get("file"):
+                self.assertEqual(include.find("arg[@name='exposure_compensation_ev']").get("value"),"$(arg camera_exposure_ev)")
+
     def test_new_launch_has_no_motion_or_truth_nodes(self):
         root=ET.parse(PACKAGE/"launch/task_communication.launch").getroot()
         text=ET.tostring(root).decode()

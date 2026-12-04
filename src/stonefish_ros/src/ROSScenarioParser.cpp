@@ -597,6 +597,23 @@ Sensor* ROSScenarioParser::ParseSensor(XMLElement* element, const std::string& n
         std::map<std::string, std::pair<sensor_msgs::ImagePtr, sensor_msgs::ImagePtr>>& sonarMsgProto = sim->getSonarMsgPrototypes();
         std::string sensorName = sens->getName();
 
+        XMLElement* exposure = nullptr;
+        double compensationEV = 0.0;
+        if(sens->getType() == SensorType::VISION
+            && ((VisionSensor*)sens)->getVisionSensorType() == VisionSensorType::COLOR_CAMERA)
+        {
+            exposure = element->FirstChildElement("ros_exposure");
+            if(exposure != nullptr
+                && (exposure->QueryDoubleAttribute("compensation_ev", &compensationEV) != XML_SUCCESS
+                    || !std::isfinite(compensationEV) || compensationEV < -12.0 || compensationEV > 12.0))
+            {
+                log.Print(MessageType::ERROR, "[ROS] Camera '%s': ros_exposure compensation_ev must be finite and in [-12, 12].", sensorName.c_str());
+                ROS_ERROR("Scenario parser: Camera '%s': ros_exposure compensation_ev must be finite and in [-12, 12].", sensorName.c_str());
+                delete sens;
+                return nullptr;
+            }
+        }
+
         //Publishing info
         XMLElement* item;
         const char* topic = nullptr;
@@ -730,7 +747,30 @@ Sensor* ROSScenarioParser::ParseSensor(XMLElement* element, const std::string& n
                         img_pubs[sensorName] = it.advertise(topicStr + "/image_color", queueSize);
                         pubs[sensorName + "/info"] = nh.advertise<sensor_msgs::CameraInfo>(topicStr + "/camera_info", queueSize);
                         ColorCamera* cam = (ColorCamera*)sens;
-                        cam->InstallNewDataHandler(std::bind(&ROSSimulationManager::ColorCameraImageReady, sim, std::placeholders::_1));
+                        if(exposure != nullptr)
+                        {
+                            ros::Publisher exposurePub = nh.advertise<std_msgs::Float64>(topicStr + "/exposure_compensation_ev", 1, true);
+                            pubs[sensorName + "/exposure_compensation_ev"] = exposurePub;
+                            cam->InstallNewDataHandler([sim, compensationEV, exposurePub, applied = false](ColorCamera* camera) mutable
+                            {
+                                if(!applied)
+                                {
+                                    // InitGraphics has now created the GL camera. The current image
+                                    // predates this setting, so discard it before publishing images.
+                                    camera->setExposureCompensation(Scalar(compensationEV));
+                                    std_msgs::Float64 effectiveExposure;
+                                    effectiveExposure.data = camera->getExposureCompensation();
+                                    exposurePub.publish(effectiveExposure);
+                                    applied = true;
+                                    return;
+                                }
+                                sim->ColorCameraImageReady(camera);
+                            });
+                            log.Print(MessageType::INFO, "[ROS] Camera '%s': configured exposure compensation %.3f EV.", sensorName.c_str(), compensationEV);
+                            ROS_INFO("Scenario parser: Camera '%s': configured exposure compensation %.3f EV.", sensorName.c_str(), compensationEV);
+                        }
+                        else
+                            cam->InstallNewDataHandler(std::bind(&ROSSimulationManager::ColorCameraImageReady, sim, std::placeholders::_1));
                         camMsgProto[sensorName] = ROSInterface::GenerateCameraMsgPrototypes(cam, false);
                     }
                         break;
