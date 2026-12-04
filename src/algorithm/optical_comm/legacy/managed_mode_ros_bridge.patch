@@ -1,0 +1,209 @@
+diff --git a/src/algorithm/optical_comm/launch/robot_comm.launch b/src/algorithm/optical_comm/launch/robot_comm.launch
+index 5241672..b9cfe00 100644
+--- a/src/algorithm/optical_comm/launch/robot_comm.launch
++++ b/src/algorithm/optical_comm/launch/robot_comm.launch
+@@ -3,6 +3,7 @@
+   <arg name="vehicle_name"/>
+   <arg name="node_id"/>
+   <arg name="role"/>
++  <arg name="managed" default="false"/>
+   <node pkg="optical_comm" type="optical_comm_node.py" ns="$(arg vehicle_name)"
+         name="optical_comm" output="screen">
+     <rosparam command="load" file="$(find optical_comm)/config/robots.yaml"/>
+@@ -13,5 +14,6 @@
+     <param name="vehicle_name" value="$(arg vehicle_name)"/>
+     <param name="node_id" value="$(arg node_id)"/>
+     <param name="role" value="$(arg role)"/>
++    <param name="managed" value="$(arg managed)"/>
+   </node>
+ </launch>
+diff --git a/src/algorithm/optical_comm/src/optical_comm/ros_bridge.py b/src/algorithm/optical_comm/src/optical_comm/ros_bridge.py
+index e0e4704..a35e055 100644
+--- a/src/algorithm/optical_comm/src/optical_comm/ros_bridge.py
++++ b/src/algorithm/optical_comm/src/optical_comm/ros_bridge.py
+@@ -3,6 +3,7 @@ import json
+ import math
+ import threading
+ import uuid
++import numpy as np
+ from dataclasses import asdict
+ from .codecs import make_codec
+ from .protocol.frame import Frame,Kind,FrameCodec
+@@ -12,6 +13,7 @@ from .physical.link import Timing,Transmitter,Receiver
+ from .vision.color_brightness import ColorBrightnessClassifier
+ from .drivers.clock import MonotonicClock
+ from .drivers.stonefish_led import LedDriver
++from .managed import ManagedLight, BlueWakeDetector, PhysicalCloseGate
+ 
+ class OpticalCommNode:
+     def __init__(self):
+@@ -46,22 +48,56 @@ class OpticalCommNode:
+                                protocol_cfg,rospy.get_param("~peers",[2,3]))
+         self.vision=ColorBrightnessClassifier(**rospy.get_param("~vision",{}))
+         self.led=LedDriver(self.vehicle,self.codec,rospy.get_param("~symbols"))
++        self.managed_enabled=bool(rospy.get_param("~managed",False))
++        self.camera_timeout=float(rospy.get_param("~camera_timeout",.5))
++        if not math.isfinite(self.camera_timeout) or self.camera_timeout<=0: raise ValueError('invalid camera timeout')
++        self._last_valid_image=-math.inf
++        self.managed=ManagedLight(self.timing,float(rospy.get_param("~quiet_seconds",2))) if self.managed_enabled else None
++        self.wake_detector=BlueWakeDetector(self.timing.period,float(rospy.get_param("~wake_minimum_change",18)),float(rospy.get_param("~wake_minimum_fraction",.005)),float(rospy.get_param("~wake_leakage_ratio",.25))) if self.managed_enabled else None
++        self.close_gate=PhysicalCloseGate(self.turnaround) if self.managed_enabled else None
++        if self.managed: self.managed.control({'op':'rearm'},self.clock.now())
+         self._settle_until=self.clock.now()+settle
+         self._next_tx_at=0.;self._active_frame=None;self._was_ready=False
+         self._last_status=-math.inf;self._last_observation=-math.inf
++        self._control_id=''
++        self._idle_cue_at=None
+         self.events=rospy.Publisher("~event",CommEvent,queue_size=50)
+         self.status=rospy.Publisher("~state",String,queue_size=1,latch=True)
+         self.observations=rospy.Publisher("~observation",String,queue_size=1)
+         self.image_sub=rospy.Subscriber("/"+self.vehicle+"/rgb/image_color",Image,self._image,queue_size=1,buff_size=2**22)
+         self.request_sub=rospy.Subscriber("~request",CommRequest,self._request,queue_size=20)
++        if self.managed: self.control_sub=rospy.Subscriber("~control",String,self._control,queue_size=20)
+         self.timer=rospy.Timer(rospy.Duration(1/hz),self._tick)
+         rospy.on_shutdown(self._shutdown)
+         rospy.loginfo("Optical %s id=%d T=%.3fs ACK timeout=%.2fs READ timeout=%.2fs",
+                       self.role,self.node_id,self.timing.period,protocol_cfg.ack_timeout,protocol_cfg.read_timeout)
+ 
++    @property
++    def camera_fresh(self):
++        return 0<=self.clock.now()-self._last_valid_image<=self.camera_timeout
++
+     @property
+     def ready(self):
+-        return self.led.ready and self.vision.ready and self.clock.now()>=self._settle_until
++        now=self.clock.now()
++        fresh=not self.managed or self.camera_fresh
++        return self.led.ready and self.vision.ready and now>=self._settle_until and fresh and (not self.managed or self.managed.protocol_allowed)
++
++    def _control(self,message):
++        with self.lock:
++            request_id=''
++            try:
++                command=json.loads(message.data)
++                if isinstance(command,dict): request_id=command.get('request_id','')
++                if self.tx.busy or self.protocol.connected or self.protocol.pending:
++                    raise ValueError('cannot change light phase during a session')
++                self.managed.control(command,self.clock.now())
++                self._control_id=request_id
++                self._idle_cue_at=None
++                self.rx.reset();self.wake_detector.reset()
++                self._publish_event('CONTROL_ACCEPTED',request_id,detail=json.dumps({'op':command['op']}))
++                if command['op']=='wake_sync': self._publish_event('SYNC_STARTED',request_id)
++            except (ValueError,TypeError,KeyError) as error:
++                self._publish_event('CONTROL_REJECTED',request_id,detail=str(error))
+ 
+     def _publish_event(self,kind,request_id="",peer=0,bits="",detail=""):
+         msg=self.EventMessage()
+@@ -72,7 +108,14 @@ class OpticalCommNode:
+ 
+     def _flush(self):
+         for event in self.protocol.drain_events():
+-            self._publish_event(event.kind,event.request_id,event.peer_id,event.bits,event.detail)
++            if self.close_gate and self.role=='follower':
++                if event.kind=='SESSION_OPENED': self.close_gate.opened(self.protocol.session,event.peer_id)
++                elif event.kind=='SESSION_ENDED' and self.close_gate.current:
++                    self.close_gate.ending(*self.close_gate.current)
++            detail=event.detail
++            if self.managed and event.kind=='SESSION_OPENED':
++                detail=json.dumps({'session':self.protocol.session})
++            self._publish_event(event.kind,event.request_id,event.peer_id,event.bits,detail)
+ 
+     def _request(self,message):
+         with self.lock:
+@@ -98,8 +141,20 @@ class OpticalCommNode:
+             self.ros.logwarn_throttle(5,"Optical image conversion failed: "+str(error));return
+         with self.lock:
+             now=self.clock.now()
++            if self.managed:
++                array=np.asarray(image)
++                if array.ndim!=3 or array.shape[2]!=3 or not array.size or array.dtype!=np.uint8:
++                    self.ros.logwarn_throttle(5,'Optical image rejected: expected uint8 BGR image');return
++                self._last_valid_image=now
+             if now<self._settle_until or self.tx.busy:
+                 return
++            if self.managed and self.managed.phase in ('beacon','sync'):
++                for event in self.wake_detector.observe(now,image):
++                    self.managed.on_sync(event,now)
++                    self._publish_event('SYNC_STARTED' if event=='onset' else 'WAKE_COMPLETED')
++                return
++            if self.managed and self.managed.phase=='wake': return
++            if self.managed and self.managed.phase=='quiet' and not self.managed._reset_done: return
+             try:
+                 observation=self.vision.classify(image)
+             except ValueError as error:
+@@ -108,11 +163,27 @@ class OpticalCommNode:
+                 self.observations.publish(self.String(data=json.dumps(asdict(observation))))
+                 self._last_observation=now
+             if not self.ready:return
++            # An idle receiver watches the raw cue in parallel with the normal
++            # decoder. A formal frame has a non-OFF body immediately after
++            # the same preamble; only a longer OFF interval confirms rearm.
++            if self.managed and self.managed.phase=='protocol' and not self.protocol.connected and not self.protocol.pending:
++                for wake in self.wake_detector.observe(now,image):
++                    if wake=='complete': self._idle_cue_at=now
++                if self._idle_cue_at is not None:
++                    if observation.symbol!='OFF':
++                        self._idle_cue_at=None
++                    elif observation.symbol=='OFF' and now-self._idle_cue_at>=1.5*self.timing.period:
++                        self._idle_cue_at=None;self._control_id=''
++                        self.managed.on_sync('complete',now);self.rx.reset()
++                        self.wake_detector.reset()
++                        self._publish_event('SYNC_STARTED');self._publish_event('WAKE_COMPLETED')
++                        return
+             previous_errors=self.rx.errors
+             frame=self.rx.observe(now,observation.symbol,observation.confidence)
+             if self.rx.errors!=previous_errors:
+                 self._publish_event("RX_REJECTED",detail=self.rx.last_error)
+             if frame is not None:
++                if self.managed: self._idle_cue_at=None
+                 self._next_tx_at=max(self._next_tx_at,now+self.turnaround)
+                 self.protocol.receive(frame,now)
+                 self._flush()
+@@ -120,6 +191,15 @@ class OpticalCommNode:
+     def _tick(self,_event):
+         with self.lock:
+             now=self.clock.now()
++            if self.managed:
++                if self.managed.phase=='wake' and not self.camera_fresh:
++                    self.managed.control({'op':'quiet'},now)
++                    self._publish_event('CONTROL_REJECTED',self._control_id,detail='camera stale during wake')
++                for event in self.managed.advance(now,self.vision.ready):
++                    if event=='RESET_BACKGROUND': self.vision.reset_background();self.rx.reset()
++                    else: self._publish_event(event,self._control_id)
++                closed=self.close_gate.poll(now)
++                if closed: self._publish_event('PHYSICAL_SESSION_CLOSED',peer=closed['peer_id'],detail=json.dumps(closed))
+             ready=self.ready
+             if self._was_ready and not ready:
+                 self.tx.abort();self._active_frame=None;self.rx.reset()
+@@ -137,6 +217,7 @@ class OpticalCommNode:
+                     self.led.set_symbol(symbol)
+                     if finished is not None:
+                         self.protocol.tx_done(finished,now)
++                        if self.close_gate: self.close_gate.sent(finished,now)
+                         self._active_frame=None;self.rx.reset()
+                         self._publish_event("FRAME_SENT",detail=finished.kind.name)
+                 except RuntimeError as error:
+@@ -145,10 +226,11 @@ class OpticalCommNode:
+                     self._next_tx_at=now+self.turnaround
+                     if failed:self.protocol.tx_failed(failed,now,str(error))
+             else:
+-                self.led.set_symbol("OFF")
++                self.led.set_symbol(self.managed.symbol(now) if self.managed and self.camera_fresh else "OFF")
+             self._flush()
+             if now-self._last_status>=1:
+                 state={"ready":ready,"role":self.role,"node_id":self.node_id,"vehicle":self.vehicle,
++                       "hardware_ready":self.led.ready,
+                        "state":self.protocol.state,"peer_id":self.protocol.peer_id,"session":self.protocol.session,
+                        "tx_busy":self.tx.busy,"vision_ready":self.vision.ready,
+                        "appearance_supported":self.led.capabilities,"rx_errors":self.rx.errors,
+@@ -156,6 +238,9 @@ class OpticalCommNode:
+                        "rx_pending_sync":len(self.rx.candidates),"rx_last_error":self.rx.last_error,
+                        "vision_min_pixels":self.vision.min_pixels,"vision_high_thresholds":self.vision.high_thresholds,
+                        "operation_wait_bound":self.operation_wait_bound}
++                if self.managed:
++                    state['managed_phase']=self.managed.phase;state['camera_fresh']=self.camera_fresh
++                    state['receiver_rearm_margin']=self.vision.background_frames*self.camera_timeout+2*self.timing.period
+                 self.status.publish(self.String(data=json.dumps(state)))
+                 self._last_status=now
+ 

@@ -1,4 +1,13 @@
-"""Timed light waveform and relative-time recovery from observed symbols."""
+"""Timed light waveform and relative-time recovery from observed symbols.
+
+One frame on the light:
+
+    OFF x guard | (sync, OFF) x preamble_pairs | data symbols | OFF x guard
+
+The receiver anchors on the first OFF->sync edge, checks the whole preamble
+pattern, then votes each data symbol from the middle of its time slot.
+Data symbols are never OFF, so the preamble cannot appear inside data.
+"""
 from collections import Counter,deque
 from dataclasses import dataclass
 import math
@@ -7,17 +16,19 @@ from optical_comm.protocol.frame import FrameError
 
 @dataclass(frozen=True)
 class Timing:
-    period: float = .4
-    guard_symbols: int = 2
+    period: float = .2
+    guard_symbols: int = 1
+    preamble_pairs: int = 2
     min_samples: int = 2
     vote_fraction: float = .65
     edge_margin: float = .2
     confidence: float = .6
 
     def __post_init__(self):
-        if type(self.guard_symbols) is not int or type(self.min_samples) is not int:
-            raise ValueError("guard_symbols and min_samples must be integers")
-        if not math.isfinite(self.period) or self.period<=0 or self.guard_symbols<1 or self.min_samples<1:
+        if any(type(v) is not int for v in (self.guard_symbols,self.preamble_pairs,self.min_samples)):
+            raise ValueError("guard_symbols, preamble_pairs and min_samples must be integers")
+        if (not math.isfinite(self.period) or self.period<=0 or self.guard_symbols<1
+                or self.preamble_pairs<1 or self.min_samples<1):
             raise ValueError("invalid symbol timing")
         if not .5<self.vote_fraction<=1 or not 0<self.edge_margin<.45 or not 0<=self.confidence<=1:
             raise ValueError("invalid sampling window")
@@ -29,12 +40,12 @@ class Transmitter:
 
     def duration(self,frame):
         count=len(self.codec.encode(self.frames.encode(frame)))
-        return (2*self.timing.guard_symbols+6+count)*self.timing.period
+        return (2*self.timing.guard_symbols+2*self.timing.preamble_pairs+count)*self.timing.period
 
     def start(self,frame,now):
         if self.busy:raise ValueError("transmitter is busy")
         data=self.codec.encode(self.frames.encode(frame))
-        self._states=(OFF,)*self.timing.guard_symbols+(self.codec.sync_symbol,OFF)*3+data+(OFF,)*self.timing.guard_symbols
+        self._states=(OFF,)*self.timing.guard_symbols+(self.codec.sync_symbol,OFF)*self.timing.preamble_pairs+data+(OFF,)*self.timing.guard_symbols
         self._frame=frame;self._start=now;self._last_time=None;self.busy=True
 
     def step(self,now):
@@ -83,24 +94,25 @@ class Receiver:
             self._error("observation time moved backwards")
         self.history.append((now,symbol,confidence))
         period=self.timing.period
+        preamble=2*self.timing.preamble_pairs
         if self.body_start is None:
             if confidence>=self.timing.confidence and symbol!=UNKNOWN:
                 if symbol==self.codec.sync_symbol and self._last_symbol==OFF:
                     self.candidates.append((now+self._last_time)*.5)
                 self._last_symbol=symbol;self._last_time=now
             for anchor in list(self.candidates):
-                if now<anchor+5.85*period:continue
-                expected=(self.codec.sync_symbol,OFF)*3
+                if now<anchor+(preamble-.15)*period:continue
+                expected=(self.codec.sync_symbol,OFF)*self.timing.preamble_pairs
                 good=all(self._vote(anchor+(i+self.timing.edge_margin)*period,
                                     anchor+(i+1-self.timing.edge_margin)*period,
                                     {OFF,self.codec.sync_symbol})==state
                          for i,state in enumerate(expected))
                 self.candidates.remove(anchor)
                 if good:
-                    self.body_start=anchor+6*period;self.candidates=[]
+                    self.body_start=anchor+preamble*period;self.candidates=[]
                     break
             if self.body_start is None:
-                cutoff=now-8*period
+                cutoff=now-(preamble+2)*period
                 while self.history and self.history[0][0]<cutoff:self.history.popleft()
                 return None
         while now>=self.body_start+(self.index+1-self.timing.edge_margin)*period:

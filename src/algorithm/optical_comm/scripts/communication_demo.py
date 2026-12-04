@@ -21,6 +21,8 @@ def main():
     if args.timeout is not None and args.timeout<=0:parser.error("timeout must be positive")
     for bits in (args.payload,args.reply):
         if any(c not in "01" for c in bits):parser.error("payload/reply must contain only 0 and 1")
+        if len(bits)>15:parser.error("payload/reply must be at most 15 bits (4-bit length field)")
+    if not args.payload:parser.error("WRITE payload must not be empty")
     rospy.init_node("optical_comm_business",anonymous=True)
     topic="/"+args.vehicle+"/optical_comm"
     publisher=rospy.Publisher(topic+"/request",CommRequest,queue_size=10)
@@ -33,7 +35,7 @@ def main():
         if args.role=="follower" and event.kind=="DATA_REQUEST":
             publisher.publish(CommRequest(operation=CommRequest.PROVIDE,peer_id=event.peer_id,
                                           bits=args.reply,request_id=event.request_id))
-        if event.request_id and event.kind in ("SESSION_OPENED","WRITE_CONFIRMED","READ_COMPLETED","SESSION_ENDED","FAILED","REJECTED"):
+        if event.request_id and event.kind in ("WRITE_CONFIRMED","READ_COMPLETED","FAILED","REJECTED"):
             with condition:
                 results[event.request_id]=event;condition.notify_all()
     subscribers=[rospy.Subscriber(topic+"/state",String,on_state,queue_size=1),
@@ -48,7 +50,7 @@ def main():
         with condition:
             while token not in results and not rospy.is_shutdown():
                 remaining=deadline-time.monotonic()
-                if remaining<=0:raise RuntimeError("upper-layer wait timed out; session was not switched")
+                if remaining<=0:raise RuntimeError("upper-layer wait timed out")
                 condition.wait(min(remaining,.5))
             if rospy.is_shutdown():raise RuntimeError("ROS shutdown")
             event=results.pop(token)
@@ -61,12 +63,10 @@ def main():
             if time.monotonic()>deadline:raise RuntimeError("optical component did not become ready")
             condition.wait(.5)
     for peer in [int(value) for value in args.peers.split(",")]:
-        command(CommRequest.OPEN,peer)
         command(CommRequest.WRITE,peer,args.payload)
         response=command(CommRequest.READ,peer,"")
         rospy.loginfo("Verified reply from %d: %s",peer,response.bits)
-        command(CommRequest.END,peer)
-    rospy.loginfo("All requested optical sessions completed")
+    rospy.loginfo("All requested optical exchanges completed")
 
 if __name__=="__main__":
     main()

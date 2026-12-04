@@ -9,9 +9,9 @@ from optical_comm.physical.link import Timing,Transmitter,Receiver
 from optical_comm.vision.color_brightness import ColorBrightnessClassifier
 
 class StackTest(unittest.TestCase):
-    def _run_optical_exchange(self,drop_first_data=False):
+    def _run_optical_exchange(self,drop_first_reply=False):
         codec=BlueGreen2BitCodec();frames=FrameCodec();timing=Timing(period=.06,min_samples=2)
-        cfg=ProtocolConfig(ack_timeout=4,read_timeout=8,app_timeout=3,session_timeout=100)
+        cfg=ProtocolConfig(ack_timeout=2,read_timeout=4,app_timeout=1)
         offsets={1:0,2:123,3:777}
         nodes={}
         for identity in (1,2,3):
@@ -28,7 +28,7 @@ class StackTest(unittest.TestCase):
                     if not node["tx"].busy and time>=node["next_tx"]:
                         frame=core.pop_tx()
                         if frame:
-                            node["drop_current"]=bool(drop_first_data and identity==2 and frame.kind.name=="DATA" and not dropped)
+                            node["drop_current"]=bool(drop_first_reply and identity==2 and frame.kind.name=="REPLY" and not dropped)
                             if node["drop_current"]:dropped=True
                             node["tx"].start(frame,time)
                 states={}
@@ -55,7 +55,7 @@ class StackTest(unittest.TestCase):
         def command(op,peer,bits="",expected=None):
             request=op+str(peer)+str(time)
             nodes[1]["core"].submit(op,peer,bits,request,time)
-            deadline=time+25
+            deadline=time+15
             while time<deadline:
                 advance(time+.1)
                 if any(i==1 and e.request_id==request and e.kind==expected for i,e in events):return
@@ -63,19 +63,19 @@ class StackTest(unittest.TestCase):
                 self.assertEqual(failed,[])
             self.fail("operation did not finish: "+op)
         for peer in (2,3):
-            command("OPEN",peer,expected="SESSION_OPENED")
-            command("WRITE",peer,"00000010101",expected="WRITE_CONFIRMED")
-            command("READ",peer,"11",expected="READ_COMPLETED")
-            command("END",peer,expected="SESSION_ENDED")
-        self.assertEqual(delivered[2],["00000010101"])
-        self.assertEqual(delivered[3],["00000010101"])
+            command("WRITE",peer,"10110010",expected="WRITE_CONFIRMED")
+            command("READ",peer,expected="READ_COMPLETED")
+        self.assertEqual(delivered[2],["10110010"])
+        self.assertEqual(delivered[3],["10110010"])
         self.assertEqual([e.bits for i,e in events if i==1 and e.kind=="READ_COMPLETED"],["10101","00110"])
-        self.assertFalse(nodes[1]["core"].connected)
+        return events
 
-    def test_three_robots_exchange_then_end_and_switch_using_images(self):
-        self._run_optical_exchange()
+    def test_three_robots_write_and_read_using_images(self):
+        events=self._run_optical_exchange()
+        self.assertNotIn("RETRY",[e.kind for i,e in events if i==1])
 
-    def test_lost_optical_data_is_recovered_only_after_leader_regrants_read(self):
-        self._run_optical_exchange(drop_first_data=True)
+    def test_lost_reply_is_recovered_by_leader_read_retry(self):
+        events=self._run_optical_exchange(drop_first_reply=True)
+        self.assertIn("RETRY",[e.kind for i,e in events if i==1])
 
 if __name__=="__main__":unittest.main()

@@ -1,0 +1,9 @@
+<launch>
+  <arg name="robot"/><arg name="scene_file"/><arg name="decisions_file"/><arg name="output_dir"/>
+  <group ns="$(arg robot)">
+    <node pkg="multi_cooperate" type="local_planner_node.py" name="local_planner" output="screen" required="true">
+      <param name="robot" value="$(arg robot)"/><param name="scene_file" value="$(arg scene_file)"/>
+      <param name="decisions_file" value="$(arg decisions_file)"/><param name="output_dir" value="$(arg output_dir)"/>
+    </node>
+  </group>
+</launch>

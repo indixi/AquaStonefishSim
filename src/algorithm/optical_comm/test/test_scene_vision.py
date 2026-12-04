@@ -51,7 +51,7 @@ class DemoSceneVisionTest(unittest.TestCase):
             with self.subTest(symbol=symbol):
                 self.assertEqual(vision.classify(scene_image(symbol)).symbol, symbol)
 
-    def test_open_frame_recovers_with_idle_background_and_15_hz_images(self):
+    def test_frame_recovers_with_idle_background_and_30_hz_images(self):
         codec = BlueGreen2BitCodec()
         frames = FrameCodec()
         timing = Timing()
@@ -59,13 +59,13 @@ class DemoSceneVisionTest(unittest.TestCase):
         receiver = Receiver(codec, frames, timing)
         vision = detector()
         images = {symbol: scene_image(symbol) for symbol in ("OFF", "BLUE_HIGH", "BLUE_LOW", "GREEN_HIGH", "GREEN_LOW")}
-        target = Frame(Kind.OPEN, 1, 0, "00011011" * 4, 1, 2)
+        target = Frame(Kind.REPLY, 2, "000110110001101")  # longest payload, all four symbols
         transmitter.start(target, 0.)
         recovered = []
         for tick in range(int((transmitter.duration(target) + 1) * 60)):
             now = tick / 60.
             symbol, _ = transmitter.step(now)
-            if tick % 4:
+            if tick % 2:  # 60 Hz sim loop, camera every other tick = 30 Hz
                 continue
             observation = vision.classify(images[symbol])
             frame = receiver.observe(now + 1234., observation.symbol, observation.confidence)

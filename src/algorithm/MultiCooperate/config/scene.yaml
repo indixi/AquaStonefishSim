@@ -1,0 +1,8 @@
+bounds: [-7, 7, -4, 4]
+depth: 3.3
+seed: 42
+region_count: 6
+min_radius: 0.6
+max_radius: 1.0
+vertices: 6
+gap: 0.2

@@ -1,8 +1,14 @@
 timing:
-  period: 0.4
-  guard_symbols: 2
+  # Symbol period in seconds. Keep period >= 6 / actual camera fps
+  # (30 fps -> 0.2 s) so each slot's middle window still holds 3-4 images.
+  period: 0.2
+  # OFF symbols before and after every frame.
+  guard_symbols: 1
+  # (sync, OFF) pairs after the leading guard. Raise to 3 if sync is unreliable.
+  preamble_pairs: 2
   min_samples: 2
   vote_fraction: 0.65
+  # Ignore this fraction of each slot at both ends; vote only in the middle.
   edge_margin: 0.2
   confidence: 0.6
 # Extra quiet time after a received frame, including the remote trailing guard.

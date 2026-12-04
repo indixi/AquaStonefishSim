@@ -246,6 +246,8 @@ git submodule update --init --recursive
 
 ## 详细文档
 
+- [边端协同机器人任务搜索：三机、区域与本地路径预览](src/doc/边端协同机器人任务搜索.md)
+
 - [灯带整体架构、ROS/引擎源码改动与运行指南](src/doc/2026-10-28-led-strip-control.md)
 - [数据采集](src/algorithm/objectnav/data_generate/README.md)
 - [规则专家策略](src/algorithm/objectnav/expert_data_rule/README.md)

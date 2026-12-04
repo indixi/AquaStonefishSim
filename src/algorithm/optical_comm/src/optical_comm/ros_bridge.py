@@ -5,9 +5,9 @@ import threading
 import uuid
 from dataclasses import asdict
 from .codecs import make_codec
-from .protocol.frame import Frame,Kind,FrameCodec
+from .protocol.frame import FrameCodec
 from .protocol.state_machine import Protocol
-from .runtime_config import derive_protocol_config
+from .runtime_config import derive_protocol_config,frame_durations
 from .physical.link import Timing,Transmitter,Receiver
 from .vision.color_brightness import ColorBrightnessClassifier
 from .drivers.clock import MonotonicClock
@@ -35,13 +35,13 @@ class OpticalCommNode:
         if not math.isfinite(settle) or settle<0 or not math.isfinite(self.turnaround) or self.turnaround<(self.timing.guard_symbols+1)*self.timing.period:
             raise ValueError("invalid startup/turnaround timing")
         cfg=rospy.get_param("~protocol",{})
-        self.frames=FrameCodec(int(cfg.get("max_payload_bits",256)))
+        self.frames=FrameCodec()
         self.tx=Transmitter(self.codec,self.frames,self.timing)
         self.rx=Receiver(self.codec,self.frames,self.timing)
         protocol_cfg=derive_protocol_config(self.codec,self.frames,self.timing,self.turnaround,cfg)
-        max_open=self.tx.duration(Frame(Kind.OPEN,1,0,"0"*32,1,2))
-        longest=self.tx.duration(Frame(Kind.DATA,1,1,"0"*self.frames.max_payload_bits))
-        self.operation_wait_bound=(protocol_cfg.max_retries+1)*(max(protocol_cfg.ack_timeout,protocol_cfg.read_timeout)+max(longest,max_open)+self.turnaround)+2*protocol_cfg.ack_timeout
+        _,longest=frame_durations(self.codec,self.frames,self.timing)
+        # Upper bound for one WRITE or READ including every retry; demo clients wait this long.
+        self.operation_wait_bound=(protocol_cfg.max_retries+1)*(max(protocol_cfg.ack_timeout,protocol_cfg.read_timeout)+longest+self.turnaround)+protocol_cfg.ack_timeout
         self.protocol=Protocol(self.role,self.node_id,int(rospy.get_param("~leader_id",1)),
                                protocol_cfg,rospy.get_param("~peers",[2,3]))
         self.vision=ColorBrightnessClassifier(**rospy.get_param("~vision",{}))
@@ -56,8 +56,9 @@ class OpticalCommNode:
         self.request_sub=rospy.Subscriber("~request",CommRequest,self._request,queue_size=20)
         self.timer=rospy.Timer(rospy.Duration(1/hz),self._tick)
         rospy.on_shutdown(self._shutdown)
-        rospy.loginfo("Optical %s id=%d T=%.3fs ACK timeout=%.2fs READ timeout=%.2fs",
-                      self.role,self.node_id,self.timing.period,protocol_cfg.ack_timeout,protocol_cfg.read_timeout)
+        rospy.loginfo("Optical %s id=%d T=%.3fs preamble=%d guard=%d ACK timeout=%.2fs READ timeout=%.2fs",
+                      self.role,self.node_id,self.timing.period,self.timing.preamble_pairs,self.timing.guard_symbols,
+                      protocol_cfg.ack_timeout,protocol_cfg.read_timeout)
 
     @property
     def ready(self):
@@ -79,7 +80,7 @@ class OpticalCommNode:
             request_id=message.request_id or uuid.uuid4().hex[:12]
             try:
                 if not self.ready:raise ValueError("not ready: need patched light backend and idle-camera background")
-                names={1:"OPEN",2:"WRITE",3:"READ",4:"END",5:"PROVIDE"}
+                names={1:"WRITE",2:"READ",3:"PROVIDE"}
                 operation=names.get(message.operation)
                 if operation is None:raise ValueError("unknown operation")
                 now=self.clock.now()
@@ -123,7 +124,7 @@ class OpticalCommNode:
             ready=self.ready
             if self._was_ready and not ready:
                 self.tx.abort();self._active_frame=None;self.rx.reset()
-                self.protocol.abort_session("optical hardware became unavailable")
+                self.protocol.abort("optical hardware became unavailable")
             self._was_ready=ready
             if ready:
                 self.protocol.tick(now)
@@ -149,7 +150,7 @@ class OpticalCommNode:
             self._flush()
             if now-self._last_status>=1:
                 state={"ready":ready,"role":self.role,"node_id":self.node_id,"vehicle":self.vehicle,
-                       "state":self.protocol.state,"peer_id":self.protocol.peer_id,"session":self.protocol.session,
+                       "state":self.protocol.state,"peer_id":self.protocol.peer_id,
                        "tx_busy":self.tx.busy,"vision_ready":self.vision.ready,
                        "appearance_supported":self.led.capabilities,"rx_errors":self.rx.errors,
                        "rx_phase":"RECEIVING_FRAME" if self.rx.body_start is not None else "SEARCHING_SYNC",

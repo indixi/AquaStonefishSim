@@ -80,7 +80,7 @@
       <link name="base_link" />
       <ros_subscriber command="/$(arg vehicle_name)/lights/right/cmd" />
     </light>
-    <sensor name="rgb_camera" rate="15.0" type="camera">
+    <sensor name="rgb_camera" rate="30.0" type="camera">
       <specs resolution_x="640" resolution_y="480" horizontal_fov="70.0" />
       <origin xyz="0.20 0.0 -0.02" rpy="1.5707963268 0.0 1.5707963268" />
       <link name="base_link" />

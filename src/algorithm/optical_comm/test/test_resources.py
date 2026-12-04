@@ -31,6 +31,8 @@ class ResourceTest(unittest.TestCase):
             camera=robot.find("sensor")
             self.assertEqual(camera.get("type"),"camera")
             self.assertEqual(camera.find("ros_publisher").get("topic"),"/"+name+"/rgb")
+            # timing.yaml period 0.2 s assumes a 30 fps camera (period >= 6/fps).
+            self.assertEqual(float(camera.get("rate")),30.0)
             for light in robot.findall("light"):
                 self.assertIn(light.find("ros_subscriber").get("command"),
                               ["/"+name+"/lights/left/cmd","/"+name+"/lights/right/cmd"])

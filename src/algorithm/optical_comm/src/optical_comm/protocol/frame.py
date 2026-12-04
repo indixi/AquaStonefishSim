@@ -1,109 +1,111 @@
-"""Version-one compact optical frames, independent of ROS and modulation."""
+"""Compact optical frame, independent of ROS and modulation.
+
+Wire layout (MSB first):
+
+    type 2 | address 2 | length 4 | payload 0-15 | CRC-4
+
+type     WRITE=00  READ=01  REPLY=10  ACK=11
+address  follower id; "to whom" for leader frames, "from whom" for follower frames
+length   payload bit count, 0-15
+CRC-4    polynomial x^4+x+1 (0x3), init 0, over type+address+length+payload
+"""
 from dataclasses import dataclass
 from enum import IntEnum
 from optical_comm.codecs.base import validate_bits
 
+TYPE_BITS = 2
+ADDRESS_BITS = 2
+LENGTH_BITS = 4
+CRC_BITS = 4
+HEADER_BITS = TYPE_BITS + ADDRESS_BITS + LENGTH_BITS
+MAX_PAYLOAD_BITS = (1 << LENGTH_BITS) - 1
+MAX_ADDRESS = (1 << ADDRESS_BITS) - 1
+
+
 class Kind(IntEnum):
-    OPEN=1
-    ACK=2
-    WRITE=3
-    READ=4
-    DATA=5
-    END=6
-    ERROR=7
+    WRITE = 0  # leader -> follower, carries business bits
+    READ = 1   # leader -> follower, asks for business bits
+    REPLY = 2  # follower -> leader, carries business bits
+    ACK = 3    # follower -> leader, confirms a WRITE
+
+
+# Allowed payload length per type (inclusive range).
+PAYLOAD_RANGE = {
+    Kind.WRITE: (1, MAX_PAYLOAD_BITS),
+    Kind.READ: (0, 0),
+    Kind.REPLY: (0, MAX_PAYLOAD_BITS),
+    Kind.ACK: (0, 0),
+}
+
 
 class FrameError(ValueError):
     pass
 
+
 @dataclass(frozen=True)
 class Frame:
     kind: Kind
-    session: int
-    seq: int
+    address: int
     bits: str = ""
-    source: int = None
-    target: int = None
 
-    @staticmethod
-    def ack(frame):
-        return Frame(Kind.ACK,frame.session,frame.seq,format(int(frame.kind),"03b"))
 
-    @property
-    def ack_kind(self):
-        if self.kind != Kind.ACK or len(self.bits)!=3:
-            raise FrameError("invalid ACK payload")
-        try:
-            return Kind(int(self.bits,2))
-        except ValueError as error:
-            raise FrameError("invalid acknowledged type") from error
-
-def crc8(bits):
+def crc4(bits):
     validate_bits(bits)
-    value=0
+    value = 0
     for bit in bits:
-        feedback=((value>>7)&1)^int(bit)
-        value=(value<<1)&255
+        feedback = ((value >> 3) & 1) ^ int(bit)
+        value = (value << 1) & 0xF
         if feedback:
-            value ^= 0x07
+            value ^= 0x3
     return value
 
-class FrameCodec:
-    header_bits=31  # kind:3, session:8, sequence:8, payload length:12
-    def __init__(self,max_payload_bits=256):
-        if not 0 <= max_payload_bits <= 4095:
-            raise ValueError("max_payload_bits must be in [0,4095]")
-        self.max_payload_bits=max_payload_bits
 
-    def encode(self,frame):
+def _check(kind, address, length):
+    if not 0 <= address <= MAX_ADDRESS:
+        raise FrameError("address outside 2-bit range")
+    low, high = PAYLOAD_RANGE[kind]
+    if not low <= length <= high:
+        raise FrameError("invalid payload length %d for %s" % (length, kind.name))
+
+
+class FrameCodec:
+    header_bits = HEADER_BITS
+    max_payload_bits = MAX_PAYLOAD_BITS
+
+    def encode(self, frame):
         validate_bits(frame.bits)
         try:
-            kind=Kind(frame.kind)
+            kind = Kind(frame.kind)
         except ValueError as error:
             raise FrameError("invalid frame type") from error
-        if not 1<=frame.session<=255 or not 0<=frame.seq<=255:
-            raise FrameError("session/sequence outside wire range")
-        control_lengths={Kind.OPEN:32,Kind.ACK:3,Kind.END:0,Kind.ERROR:8}
-        if kind in control_lengths:
-            if len(frame.bits)!=control_lengths[kind]:raise FrameError("invalid control payload length")
-        elif len(frame.bits)>self.max_payload_bits:
-            raise FrameError("payload exceeds configured maximum")
-        header=format(int(kind),"03b")+format(frame.session,"08b")+format(frame.seq,"08b")+format(len(frame.bits),"012b")
-        if kind==Kind.OPEN:
-            if frame.source is None or frame.target is None or not 1<=frame.source<=15 or not 1<=frame.target<=15:
-                raise FrameError("OPEN requires source and target in [1,15]")
-            header+=format(frame.source,"04b")+format(frame.target,"04b")
-        elif frame.source is not None or frame.target is not None:
-            raise FrameError("only OPEN carries addresses")
-        if kind==Kind.ACK:
-            frame.ack_kind
-        body=header+frame.bits
-        return body+format(crc8(body),"08b")
+        _check(kind, frame.address, len(frame.bits))
+        body = (format(int(kind), "0%db" % TYPE_BITS)
+                + format(frame.address, "0%db" % ADDRESS_BITS)
+                + format(len(frame.bits), "0%db" % LENGTH_BITS)
+                + frame.bits)
+        return body + format(crc4(body), "0%db" % CRC_BITS)
 
-    def expected_bits(self,prefix):
+    def expected_bits(self, prefix):
+        """Total frame length once the header is known, else None.
+
+        Raises FrameError as soon as the header is impossible, so the
+        receiver can drop a bad frame without waiting for its end.
+        """
         validate_bits(prefix)
-        if len(prefix)<self.header_bits:
+        if len(prefix) < HEADER_BITS:
             return None
-        try:
-            kind=Kind(int(prefix[:3],2))
-        except ValueError as error:
-            raise FrameError("invalid header type") from error
-        length=int(prefix[19:31],2)
-        control_lengths={Kind.OPEN:32,Kind.ACK:3,Kind.END:0,Kind.ERROR:8}
-        invalid_length=(length!=control_lengths[kind]) if kind in control_lengths else length>self.max_payload_bits
-        if invalid_length or int(prefix[3:11],2)==0:
-            raise FrameError("invalid header length/session")
-        return self.header_bits+(8 if kind==Kind.OPEN else 0)+length+8
+        kind = Kind(int(prefix[:TYPE_BITS], 2))
+        address = int(prefix[TYPE_BITS:TYPE_BITS + ADDRESS_BITS], 2)
+        length = int(prefix[TYPE_BITS + ADDRESS_BITS:HEADER_BITS], 2)
+        _check(kind, address, length)
+        return HEADER_BITS + length + CRC_BITS
 
-    def decode(self,bits):
-        expected=self.expected_bits(bits)
-        if expected is None or expected!=len(bits):
+    def decode(self, bits):
+        expected = self.expected_bits(bits)
+        if expected is None or expected != len(bits):
             raise FrameError("incomplete or overlong frame")
-        if crc8(bits[:-8])!=int(bits[-8:],2):
+        if crc4(bits[:-CRC_BITS]) != int(bits[-CRC_BITS:], 2):
             raise FrameError("CRC mismatch")
-        kind=Kind(int(bits[:3],2)); offset=self.header_bits
-        source=target=None
-        if kind==Kind.OPEN:
-            source=int(bits[offset:offset+4],2);target=int(bits[offset+4:offset+8],2);offset+=8
-        frame=Frame(kind,int(bits[3:11],2),int(bits[11:19],2),bits[offset:-8],source,target)
-        self.encode(frame)  # Same semantic checks for received and transmitted fields.
-        return frame
+        kind = Kind(int(bits[:TYPE_BITS], 2))
+        address = int(bits[TYPE_BITS:TYPE_BITS + ADDRESS_BITS], 2)
+        return Frame(kind, address, bits[HEADER_BITS:-CRC_BITS])

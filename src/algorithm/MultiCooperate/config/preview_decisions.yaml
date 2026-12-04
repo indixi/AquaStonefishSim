@@ -1,0 +1,9 @@
+leader:
+  visits: [{region_id: 1, mode: 1}, {region_id: 4, mode: 2}]
+  rendezvous_id: 1
+follower_1:
+  visits: [{region_id: 2, mode: 2}, {region_id: 5, mode: 3}]
+  rendezvous_id: 1
+follower_2:
+  visits: [{region_id: 3, mode: 3}, {region_id: 6, mode: 4}]
+  rendezvous_id: 1
