@@ -50,8 +50,18 @@ class BlueLevel1BitCodec(TableCodec):
     def __init__(self):
         super().__init__({"0":"BLUE_HIGH","1":"BLUE_LOW"})
 
+class Hue1BitCodec(TableCodec):
+    def __init__(self):
+        super().__init__({"0":"BLUE","1":"GREEN"})
+
+class Hue2BitCodec(TableCodec):
+    def __init__(self):
+        # Adjacent hues differ by one bit (Gray ordering).
+        super().__init__({"00":"BLUE","01":"BLUE_CYAN","11":"CYAN_GREEN","10":"GREEN"})
+
 def make_codec(name):
-    factories = {"blue_green_2bit":BlueGreen2BitCodec,"blue_level_1bit":BlueLevel1BitCodec}
+    factories = {"blue_green_2bit":BlueGreen2BitCodec,"blue_level_1bit":BlueLevel1BitCodec,
+                 "hue_1bit":Hue1BitCodec,"hue_2bit":Hue2BitCodec}
     if name not in factories:
         raise ValueError("unknown codec: "+name)
     return factories[name]()

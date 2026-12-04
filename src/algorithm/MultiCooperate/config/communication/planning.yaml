@@ -1,0 +1,7 @@
+sw: 0.6
+overlap: 0.2
+coverage_speed: 0.3
+transit_speed: 0.5
+turn_radius: 0.15
+resolution: 0.2
+sample_step: 0.05

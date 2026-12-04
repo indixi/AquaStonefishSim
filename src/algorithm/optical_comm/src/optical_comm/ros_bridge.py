@@ -9,7 +9,7 @@ from .protocol.frame import FrameCodec
 from .protocol.state_machine import Protocol
 from .runtime_config import derive_protocol_config,frame_durations
 from .physical.link import Timing,Transmitter,Receiver
-from .vision.color_brightness import ColorBrightnessClassifier
+from .vision import make_classifier
 from .drivers.clock import MonotonicClock
 from .drivers.stonefish_led import LedDriver
 
@@ -44,7 +44,10 @@ class OpticalCommNode:
         self.operation_wait_bound=(protocol_cfg.max_retries+1)*(max(protocol_cfg.ack_timeout,protocol_cfg.read_timeout)+longest+self.turnaround)+protocol_cfg.ack_timeout
         self.protocol=Protocol(self.role,self.node_id,int(rospy.get_param("~leader_id",1)),
                                protocol_cfg,rospy.get_param("~peers",[2,3]))
-        self.vision=ColorBrightnessClassifier(**rospy.get_param("~vision",{}))
+        self.vision_mode=rospy.get_param("~vision_mode","brightness")
+        self.vision=make_classifier(self.vision_mode,self.codec,
+                                    vision=rospy.get_param("~vision",{}),
+                                    hue_vision=rospy.get_param("~hue_vision",{}))
         self.led=LedDriver(self.vehicle,self.codec,rospy.get_param("~symbols"))
         self._settle_until=self.clock.now()+settle
         self._next_tx_at=0.;self._active_frame=None;self._was_ready=False
@@ -155,7 +158,9 @@ class OpticalCommNode:
                        "appearance_supported":self.led.capabilities,"rx_errors":self.rx.errors,
                        "rx_phase":"RECEIVING_FRAME" if self.rx.body_start is not None else "SEARCHING_SYNC",
                        "rx_pending_sync":len(self.rx.candidates),"rx_last_error":self.rx.last_error,
-                       "vision_min_pixels":self.vision.min_pixels,"vision_high_thresholds":self.vision.high_thresholds,
+                       "vision_mode":self.vision_mode,"vision_min_pixels":self.vision.min_pixels,
+                       "vision_high_thresholds":getattr(self.vision,"high_thresholds",{}),
+                       "vision_hue_centers":getattr(self.vision,"centers",{}),
                        "operation_wait_bound":self.operation_wait_bound}
                 self.status.publish(self.String(data=json.dumps(state)))
                 self._last_status=now

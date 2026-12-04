@@ -1,0 +1,58 @@
+"""Prepare a fixed optical test scene without starting motion or target truth."""
+import copy
+import json
+import math
+from pathlib import Path
+import xml.etree.ElementTree as ET
+import yaml
+from multi_cooperate.interfaces import generate_scene,load_scene,save_scene
+from multi_cooperate.allocation.fixed import validate_mission
+from multi_cooperate.task_encoding.catalog import build_catalog,validate_catalog
+from multi_cooperate.task_encoding.codec import TaskCodec
+from multi_cooperate.task_encoding.fragments import pack
+from .stonefish_scene import build_preview
+
+def prepare_communication(config_dir,mission_file,aquaflow,data_dir,round_id=1,led_illuminance=500.0):
+    if not math.isfinite(led_illuminance) or led_illuminance<=0:raise ValueError("invalid LED illuminance")
+    if type(round_id) is not int or not 1<=round_id<=31:raise ValueError("round_id must be 1..31")
+    config_dir=Path(config_dir);data_dir=Path(data_dir);aquaflow=Path(aquaflow)
+    data_dir.mkdir(parents=True,exist_ok=True)
+    scene_path=data_dir/"shared_scene.json";catalog_path=data_dir/"task_catalog.json"
+    if scene_path.exists():scene=load_scene(scene_path)
+    else:
+        def read(name):return yaml.safe_load((config_dir/(name+".yaml")).read_text(encoding="utf-8"))
+        scene=generate_scene(*(read(n) for n in ("scene","robots","rendezvous","planning")))
+        save_scene(scene,scene_path)
+    mission=yaml.safe_load(Path(mission_file).read_text(encoding="utf-8"));validate_mission(scene,mission)
+    if round_id not in [r["id"] for r in mission["rounds"]]:raise ValueError("round_id absent from fixed mission")
+    expected=build_catalog(scene,mission)
+    if catalog_path.exists():
+        catalog=json.loads(catalog_path.read_text(encoding="utf-8"));validate_catalog(catalog,scene)
+    else:
+        catalog=expected
+        with catalog_path.open("x",encoding="utf-8") as stream:json.dump(catalog,stream,ensure_ascii=False,indent=2)
+    # Preflight every fixed task before creating any ROS node.
+    for row in mission["rounds"]:
+        for name,visits in row["assignments"].items():
+            codec=TaskCodec(catalog,scene,name)
+            pack(codec.encode_task(dict(round_id=row["id"],rendezvous_id=row["rendezvous_id"],visits=visits)),row["id"]%3)
+    output=data_dir/"task_communication.scn"
+    build_preview(scene,aquaflow,output,dynamic=False)
+    root=ET.parse(output).getroot()
+    for robot in list(root.findall("robot")):root.remove(robot)
+    template=(aquaflow/"scenarios/bricsbot_optical_reference.scn").read_text(encoding="utf-8")
+    looks=root.find("looks")
+    for record in scene["robots"]:
+        name=record["name"];pose=record["pose"]
+        text=(template.replace("$(arg vehicle_name)",name)
+              .replace("$(arg position)"," ".join(map(str,pose[:3])))
+              .replace("$(arg orientation)","0 0 "+str(pose[3]))
+              .replace("$(arg led_illuminance)",str(led_illuminance)))
+        model=ET.fromstring(text)
+        for look in model.findall("looks/look"):
+            for old in list(looks):
+                if old.get("name")==look.get("name"):looks.remove(old)
+            looks.append(copy.deepcopy(look))
+        robot=model.find("robot");robot.set("fixed","true");root.append(robot)
+    ET.ElementTree(root).write(output,encoding="utf-8",xml_declaration=True)
+    return catalog["catalog_id"]

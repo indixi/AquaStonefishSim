@@ -1,0 +1,20 @@
+# Optional paper IV-B / IV-E hue profile. Provisional synthetic-test settings;
+# calibrate centers, exposure and min_pixels against the actual scene/camera.
+codec: hue_1bit
+vision_mode: hue
+symbols:
+  BLUE: {rgb: [0.0, 0.0, 1.0], brightness: 1.0}
+  BLUE_CYAN: {rgb: [0.0, 0.6666666666666666, 1.0], brightness: 1.0}
+  CYAN_GREEN: {rgb: [0.0, 1.0, 0.6666666666666666], brightness: 1.0}
+  GREEN: {rgb: [0.0, 1.0, 0.0], brightness: 1.0}
+# Deliberately separate from legacy `vision` because rosparam merges mappings.
+hue_vision:
+  background_frames: 8
+  min_pixels: 8
+  minimum_change: 15
+  minimum_value: 40
+  minimum_saturation: 0.35
+  dominance: 0.7
+  centers: {BLUE: 240.0, BLUE_CYAN: 200.0, CYAN_GREEN: 160.0, GREEN: 120.0}
+  max_deviation: 15.0
+  ambiguity_margin: 5.0

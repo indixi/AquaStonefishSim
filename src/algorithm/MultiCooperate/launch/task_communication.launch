@@ -1,0 +1,52 @@
+<launch>
+  <arg name="data_dir" default="$(env HOME)/.ros/multi_cooperate/communication"/>
+  <arg name="config_dir" default="$(find multi_cooperate)/config/communication"/>
+  <arg name="mission_file" default="$(find multi_cooperate)/config/mission.yaml"/>
+  <arg name="round_id" default="1"/>
+  <arg name="startup_timeout" default="120.0"/>
+  <arg name="codec" default="hue_1bit"/>
+  <arg name="led_illuminance" default="500.0"/>
+  <arg name="start_simulator" default="true"/>
+  <arg name="start_rviz" default="true"/>
+  <arg name="scene_file" default="$(arg data_dir)/shared_scene.json"/>
+  <arg name="catalog_file" default="$(arg data_dir)/task_catalog.json"/>
+  <param name="use_sim_time" value="false"/>
+  <env name="PYTHONDONTWRITEBYTECODE" value="1"/>
+  <param name="/multi_cooperate/prepared_task_catalog" type="str"
+         command="env PYTHONDONTWRITEBYTECODE=1 rosrun multi_cooperate prepare_task_communication.py --config &quot;$(arg config_dir)&quot; --mission &quot;$(arg mission_file)&quot; --aquaflow &quot;$(find aquaflow_stonefish)&quot; --output &quot;$(arg data_dir)&quot; --round-id &quot;$(arg round_id)&quot; --led-illuminance &quot;$(arg led_illuminance)&quot;"/>
+  <include file="$(find stonefish_ros)/launch/simulator.launch" if="$(arg start_simulator)">
+    <arg name="simulation_data" value="$(find aquaflow_stonefish)/model"/>
+    <arg name="scenario_description" value="$(arg data_dir)/task_communication.scn"/>
+    <arg name="simulation_rate" value="100"/>
+  </include>
+  <include file="$(find optical_comm)/launch/robot_comm.launch">
+    <arg name="vehicle_name" value="leader"/><arg name="node_id" value="1"/><arg name="role" value="leader"/>
+    <arg name="profile_file" value="$(find optical_comm)/config/hue.yaml"/><arg name="codec" value="$(arg codec)"/>
+  </include>
+  <node pkg="multi_cooperate" type="task_comm_node.py" name="task_communication" ns="leader" output="screen" required="true">
+    <param name="robot" value="leader"/><param name="scene_file" value="$(arg scene_file)"/>
+    <param name="catalog_file" value="$(arg catalog_file)"/><param name="output_dir" value="$(arg data_dir)/plans"/>
+    <param name="startup_timeout" type="double" value="$(arg startup_timeout)"/>
+    <param name="mission_file" value="$(arg mission_file)"/><param name="round_id" type="int" value="$(arg round_id)"/>
+  </node>
+  <include file="$(find optical_comm)/launch/robot_comm.launch">
+    <arg name="vehicle_name" value="follower_1"/><arg name="node_id" value="2"/><arg name="role" value="follower"/>
+    <arg name="profile_file" value="$(find optical_comm)/config/hue.yaml"/><arg name="codec" value="$(arg codec)"/>
+  </include>
+  <node pkg="multi_cooperate" type="task_comm_node.py" name="task_communication" ns="follower_1" output="screen" required="true">
+    <param name="robot" value="follower_1"/><param name="scene_file" value="$(arg scene_file)"/>
+    <param name="catalog_file" value="$(arg catalog_file)"/><param name="output_dir" value="$(arg data_dir)/plans"/>
+  </node>
+  <include file="$(find optical_comm)/launch/robot_comm.launch">
+    <arg name="vehicle_name" value="follower_2"/><arg name="node_id" value="3"/><arg name="role" value="follower"/>
+    <arg name="profile_file" value="$(find optical_comm)/config/hue.yaml"/><arg name="codec" value="$(arg codec)"/>
+  </include>
+  <node pkg="multi_cooperate" type="task_comm_node.py" name="task_communication" ns="follower_2" output="screen" required="true">
+    <param name="robot" value="follower_2"/><param name="scene_file" value="$(arg scene_file)"/>
+    <param name="catalog_file" value="$(arg catalog_file)"/><param name="output_dir" value="$(arg data_dir)/plans"/>
+  </node>
+  <node pkg="multi_cooperate" type="visualization_node.py" name="search_visualization" output="screen" required="true">
+    <param name="scene_file" value="$(arg scene_file)"/><param name="show_target" value="false"/>
+  </node>
+  <node pkg="rviz" type="rviz" name="search_rviz" args="-d $(find multi_cooperate)/rviz/search_preview.rviz" if="$(arg start_rviz)"/>
+</launch>
