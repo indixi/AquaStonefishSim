@@ -18,7 +18,8 @@ from multi_cooperate.interfaces import load_scene,plan_robot
 from multi_cooperate.allocation.fixed import validate_mission
 from multi_cooperate.task_encoding.catalog import validate_catalog
 from multi_cooperate.task_encoding.codec import TaskCodec
-from multi_cooperate.communication.session import TaskEndpoint,LeaderSession
+from multi_cooperate.communication.session import TaskEndpoint
+from multi_cooperate.communication.direct import WholeTaskSession
 from multi_cooperate.visualization.markers import plan_markers,PALETTE
 
 class TaskCommNode:
@@ -39,6 +40,7 @@ class TaskCommNode:
         self.session=None;self.error="";self.ready=False;self.ready_since=None
         self.operation_bound=None;self.deadline=None;self.current_request=None
         self.last_link_state=None;self.last_publish=0;self.last_terminal=None
+        self.started_at=None;self.finished_at=None
         startup_timeout=float(rospy.get_param("~startup_timeout",120.0))
         if not math.isfinite(startup_timeout) or startup_timeout<=0:raise ValueError("invalid startup timeout")
         self.startup_deadline=time.monotonic()+startup_timeout
@@ -50,7 +52,7 @@ class TaskCommNode:
             if row is None:raise ValueError("unknown selected round")
             decisions={n:dict(round_id=row["id"],rendezvous_id=row["rendezvous_id"],visits=v)
                        for n,v in row["assignments"].items()}
-            self.session=LeaderSession(self.codec,decisions,self.name,self.endpoint)
+            self.session=WholeTaskSession(self.codec,decisions,self.name,self.endpoint)
         self.subs=[rospy.Subscriber("optical_comm/event",CommEvent,self.on_event,queue_size=50),
                    rospy.Subscriber("optical_comm/state",String,self.on_link_state,queue_size=1)]
         self.timer=rospy.Timer(rospy.Duration(.1),self.tick)
@@ -67,6 +69,8 @@ class TaskCommNode:
             try:
                 s=json.loads(msg.data);bound=s.get("operation_wait_bound")
                 if s.get("node_id")!=self.identity or s.get("vehicle")!=self.name:raise ValueError("optical endpoint identity mismatch")
+                if s.get("frame_format")!="whole_task" or not s.get("ack_after_accept"):
+                    raise ValueError("whole_task frame format and application-approved ACK required")
                 if not isinstance(bound,(float,int)) or not math.isfinite(bound) or bound<=0:raise ValueError("invalid optical wait bound")
                 now=time.monotonic();ready=s.get("ready") is True
                 if ready and not self.ready:self.ready_since=now
@@ -80,12 +84,17 @@ class TaskCommNode:
             try:
                 if self.identity!=1:
                     if msg.peer_id!=1:return
-                    if msg.kind=="DATA_RECEIVED":self.endpoint.receive_frame(msg.bits)
-                    elif msg.kind=="DATA_REQUEST":
-                        self.requests.publish(CommRequest(operation=CommRequest.PROVIDE,peer_id=1,
-                                                          bits=self.endpoint.reply_frame(),request_id=msg.request_id))
+                    if msg.kind=="DATA_RECEIVED":
+                        self.endpoint.receive(msg.bits)
+                        self.requests.publish(CommRequest(operation=CommRequest.ACCEPT_WRITE,peer_id=1,
+                                                          bits="",request_id=msg.request_id))
+                        rospy.loginfo("%s accepted whole task (%d bits); approving one ACK",self.name,len(msg.bits))
                 elif self.session is not None:
+                    before=len(self.session.confirmations)
                     self.session.on_event(msg.kind,msg.request_id,msg.peer_id,msg.bits,msg.detail)
+                    if len(self.session.confirmations)>before:
+                        rospy.loginfo("leader received task ACK from peer=%d (%d/%d followers confirmed)",
+                                      msg.peer_id,len(self.session.confirmations),len(self.session.peers))
             except (ValueError,KeyError,TypeError,OSError) as e:
                 self.error=str(e);rospy.logwarn("%s task communication: %s",self.name,e)
     def tick(self,event):
@@ -96,11 +105,13 @@ class TaskCommNode:
                 if self.session.state=="idle" and now>=self.startup_deadline:
                     self.session.fail("optical startup timeout: check simulator, camera and light appearance support")
                 if self.session.state=="idle" and fresh and self.ready and self.ready_since is not None and now-self.ready_since>=2:
-                    if self.requests.get_num_connections()>0:self.session.start()
+                    if self.requests.get_num_connections()>0:self.started_at=now;self.session.start()
                 if self.session.pending and self.current_request==self.session.pending["request_id"]:
                     if not fresh or not self.ready:self.session.fail("local optical endpoint unavailable")
                     elif self.deadline is not None and now>=self.deadline:self.session.fail("optical operation watchdog expired")
                 for request in self.session.drain_requests():
+                    rospy.loginfo("leader sending whole task: peer=%d round=%d payload=%d bits (one frame)",
+                                  request["peer_id"],self.session.round_id,len(request["bits"]))
                     self.requests.publish(CommRequest(operation=CommRequest.WRITE if request["operation"]=="WRITE" else CommRequest.READ,
                                                       peer_id=request["peer_id"],bits=request["bits"],request_id=request["request_id"]))
                     self.current_request=request["request_id"];self.deadline=now+self.operation_bound+5
@@ -109,7 +120,10 @@ class TaskCommNode:
                              execution_enabled=False,local_report=self.endpoint.report,error=self.error,
                              optical_ready=self.ready and fresh)
                 if self.session:
+                    if self.session.state in ("complete","failed") and self.finished_at is None:self.finished_at=now
                     payload.update(state=self.session.state,error=self.session.error or self.error,reports=self.session.reports)
+                    payload["confirmations"]=self.session.confirmations
+                    payload["elapsed_seconds"]=None if self.started_at is None else (self.finished_at or now)-self.started_at
                     if self.session.pending:payload["pending"]={k:self.session.pending[k] for k in ("operation","peer_id","request_id")}
                     if self.session.failed_request:payload["failed_request"]={k:self.session.failed_request[k] for k in ("operation","peer_id","request_id")}
                 else:
@@ -117,7 +131,8 @@ class TaskCommNode:
                     payload["state"]="failed" if report and report["failed"] else ("planned" if report and report["planned"] else "waiting_task")
                 if payload["state"] in ("complete","failed") and payload["state"]!=self.last_terminal:
                     log=rospy.logerr if payload["state"]=="failed" else rospy.loginfo
-                    log("%s task communication %s: %s",self.name,payload["state"],payload["error"])
+                    log("%s task communication %s: %s; elapsed=%.1fs",self.name,payload["state"],payload["error"],
+                        0. if self.started_at is None else now-self.started_at)
                     self.last_terminal=payload["state"]
                 self.status.publish(String(data=json.dumps(payload)));self.last_publish=now
                 (self.output/"communication_state.json").write_text(json.dumps(payload,indent=2),encoding="utf-8")

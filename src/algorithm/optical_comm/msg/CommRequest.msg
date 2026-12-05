@@ -1,10 +1,12 @@
 uint8 WRITE=1
 uint8 READ=2
 uint8 PROVIDE=3
+uint8 ACCEPT_WRITE=4
 uint8 operation
 # Target follower id (leader only). 2-bit address: 0-3.
 uint8 peer_id
-# WRITE: 1-15 business bits. READ: empty. PROVIDE: 0-15 reply bits.
+# WRITE/PROVIDE: up to the selected frame limit (legacy 15, whole_task 255).
+# READ and ACCEPT_WRITE: empty. ACCEPT_WRITE approves a received whole task.
 string bits
-# Caller correlation ID; for PROVIDE use the DATA_REQUEST event's request_id.
+# PROVIDE uses DATA_REQUEST token; ACCEPT_WRITE uses DATA_RECEIVED token.
 string request_id

@@ -8,11 +8,11 @@ def frame_durations(codec, frames, timing):
     """Seconds on the light for the shortest answer (ACK) and the longest frame."""
     tx = Transmitter(codec, frames, timing)
     ack = tx.duration(Frame(Kind.ACK, 1))
-    longest = tx.duration(Frame(Kind.REPLY, 1, "0" * MAX_PAYLOAD_BITS))
+    longest = tx.duration(Frame(Kind.REPLY, 1, "0" * frames.max_payload_bits))
     return ack, longest
 
 
-def derive_protocol_config(codec, frames, timing, turnaround, settings):
+def derive_protocol_config(codec, frames, timing, turnaround, settings,ack_after_accept=False):
     """A configured timeout of 0 means "use the minimum safe value".
 
     leader WRITE finished -> follower turnaround -> ACK on the light -> margin
@@ -25,6 +25,7 @@ def derive_protocol_config(codec, frames, timing, turnaround, settings):
     app_timeout = float(cfg.get("app_timeout", ProtocolConfig.app_timeout))
     minimum = {"ack_timeout": turnaround + ack + margin,
                "read_timeout": turnaround + app_timeout + longest + margin}
+    if ack_after_accept:minimum["ack_timeout"]+=app_timeout
     for key, low in minimum.items():
         configured = float(cfg.get(key, 0))
         if configured == 0:

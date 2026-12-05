@@ -9,7 +9,6 @@ from multi_cooperate.interfaces import generate_scene,load_scene,save_scene
 from multi_cooperate.allocation.fixed import validate_mission
 from multi_cooperate.task_encoding.catalog import build_catalog,validate_catalog
 from multi_cooperate.task_encoding.codec import TaskCodec
-from multi_cooperate.task_encoding.fragments import pack
 from .stonefish_scene import build_preview
 
 def prepare_communication(config_dir,mission_file,aquaflow,data_dir,round_id=1,led_illuminance=500.0,exposure_ev=-2.0):
@@ -37,7 +36,8 @@ def prepare_communication(config_dir,mission_file,aquaflow,data_dir,round_id=1,l
     for row in mission["rounds"]:
         for name,visits in row["assignments"].items():
             codec=TaskCodec(catalog,scene,name)
-            pack(codec.encode_task(dict(round_id=row["id"],rendezvous_id=row["rendezvous_id"],visits=visits)),row["id"]%3)
+            bits=codec.encode_task(dict(round_id=row["id"],rendezvous_id=row["rendezvous_id"],visits=visits))
+            if len(bits)>255:raise ValueError("whole task exceeds 255-bit optical payload")
     output=data_dir/"task_communication.scn"
     build_preview(scene,aquaflow,output,dynamic=False)
     root=ET.parse(output).getroot()

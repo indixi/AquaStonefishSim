@@ -23,6 +23,7 @@
   </include>
   <include file="$(find optical_comm)/launch/robot_comm.launch">
     <arg name="vehicle_name" value="leader"/><arg name="node_id" value="1"/><arg name="role" value="leader"/>
+    <arg name="frame_format" value="whole_task"/>
     <arg name="vision_min_pixels" value="$(arg vision_min_pixels)"/>
     <arg name="exposure_compensation_ev" value="$(arg camera_exposure_ev)"/>
     <arg name="profile_file" value="$(find optical_comm)/config/hue.yaml"/><arg name="codec" value="$(arg codec)"/>
@@ -35,6 +36,7 @@
   </node>
   <include file="$(find optical_comm)/launch/robot_comm.launch">
     <arg name="vehicle_name" value="follower_1"/><arg name="node_id" value="2"/><arg name="role" value="follower"/>
+    <arg name="frame_format" value="whole_task"/>
     <arg name="vision_min_pixels" value="$(arg vision_min_pixels)"/>
     <arg name="exposure_compensation_ev" value="$(arg camera_exposure_ev)"/>
     <arg name="profile_file" value="$(find optical_comm)/config/hue.yaml"/><arg name="codec" value="$(arg codec)"/>
@@ -45,6 +47,7 @@
   </node>
   <include file="$(find optical_comm)/launch/robot_comm.launch">
     <arg name="vehicle_name" value="follower_2"/><arg name="node_id" value="3"/><arg name="role" value="follower"/>
+    <arg name="frame_format" value="whole_task"/>
     <arg name="vision_min_pixels" value="$(arg vision_min_pixels)"/>
     <arg name="exposure_compensation_ev" value="$(arg camera_exposure_ev)"/>
     <arg name="profile_file" value="$(find optical_comm)/config/hue.yaml"/><arg name="codec" value="$(arg codec)"/>

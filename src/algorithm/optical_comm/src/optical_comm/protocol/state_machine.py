@@ -16,7 +16,7 @@ from collections import deque
 from dataclasses import dataclass
 import math
 from optical_comm.codecs.base import validate_bits
-from .frame import Frame, Kind, MAX_ADDRESS, PAYLOAD_RANGE
+from .frame import Frame, Kind, MAX_ADDRESS, MAX_PAYLOAD_BITS, PAYLOAD_RANGE
 
 
 @dataclass(frozen=True)
@@ -51,15 +51,17 @@ class Pending:
     deadline: float = None  # set when the frame has finished transmitting
 
 
-def _payload(kind, bits):
+def _payload(kind, bits, max_payload_bits=MAX_PAYLOAD_BITS):
     validate_bits(bits)
     low, high = PAYLOAD_RANGE[kind]
+    if kind in (Kind.WRITE,Kind.REPLY):high=max_payload_bits
     if not low <= len(bits) <= high:
         raise ValueError("%s needs %d-%d payload bits, got %d" % (kind.name, low, high, len(bits)))
 
 
 class Protocol:
-    def __init__(self, role, node_id, leader_id=1, config=None, peers=None):
+    def __init__(self, role, node_id, leader_id=1, config=None, peers=None,
+                 max_payload_bits=MAX_PAYLOAD_BITS,ack_after_accept=False):
         if role not in ("leader", "follower"):
             raise ValueError("invalid role")
         for value in (node_id, leader_id):
@@ -68,6 +70,9 @@ class Protocol:
         if (role == "leader") != (node_id == leader_id):
             raise ValueError("leader role and configured leader address disagree")
         self.role, self.node_id, self.leader_id = role, node_id, leader_id
+        if type(max_payload_bits) is not int or not 1<=max_payload_bits<=255:raise ValueError("invalid payload limit")
+        self.max_payload_bits=max_payload_bits;self.ack_after_accept=ack_after_accept
+        self._waiting_write=None
         self.config = config or ProtocolConfig()
         self.peers = None if peers is None else frozenset(peers)
         self.pending = None   # leader: operation waiting for an answer
@@ -81,7 +86,7 @@ class Protocol:
     def state(self):
         if self.pending:
             return "WAIT_ACK" if self.pending.frame.kind == Kind.WRITE else "WAIT_REPLY"
-        if self._waiting:
+        if self._waiting or self._waiting_write:
             return "WAIT_APPLICATION"
         return "IDLE"
 
@@ -120,7 +125,7 @@ class Protocol:
         if not 0 <= peer_id <= MAX_ADDRESS or peer_id == self.node_id or (
                 self.peers is not None and peer_id not in self.peers):
             raise ValueError("invalid target")
-        _payload(kind, bits)
+        _payload(kind, bits,self.max_payload_bits)
         frame = Frame(kind, peer_id, bits)
         self.pending = Pending(frame, request_id)
         self._tx.append(frame)
@@ -129,9 +134,16 @@ class Protocol:
     def provide_bits(self, token, bits, now):
         if self.role != "follower" or not self._waiting or token != self._waiting[0]:
             raise ValueError("no matching optical READ request")
-        _payload(Kind.REPLY, bits)
+        _payload(Kind.REPLY, bits,self.max_payload_bits)
         self._waiting = None
         self._tx.append(Frame(Kind.REPLY, self.node_id, bits))
+
+    def accept_write(self,token,now):
+        if self.role!="follower" or not self._waiting_write or token!=self._waiting_write[0]:
+            raise ValueError("no matching optical WRITE acceptance")
+        if now>=self._waiting_write[2]:raise ValueError("WRITE acceptance expired")
+        self._waiting_write=None
+        self._tx.append(Frame(Kind.ACK,self.node_id))
 
     # ---- transmitter feedback --------------------------------------------
     def tx_done(self, frame, now):
@@ -150,6 +162,7 @@ class Protocol:
             self._event("FAILED", self.pending.request_id, detail=detail)
         self.pending = None
         self._waiting = None
+        self._waiting_write = None
         self._tx.clear()
 
     # ---- receiver input --------------------------------------------------
@@ -174,8 +187,14 @@ class Protocol:
         if frame.address != self.node_id:
             return  # addressed to another follower, or a follower's answer
         if frame.kind == Kind.WRITE:
-            self._tx.append(Frame(Kind.ACK, self.node_id))
-            self._event("DATA_RECEIVED", bits=frame.bits)
+            if self.ack_after_accept:
+                if self._waiting_write:return
+                self._token+=1;token=str(self._token)
+                self._waiting_write=(token,frame,now+self.config.app_timeout)
+                self._event("DATA_RECEIVED",token,bits=frame.bits)
+            else:
+                self._tx.append(Frame(Kind.ACK, self.node_id))
+                self._event("DATA_RECEIVED", bits=frame.bits)
         elif frame.kind == Kind.READ:
             if self._waiting:
                 return  # leader retry while the upper layer is still answering
@@ -186,6 +205,9 @@ class Protocol:
 
     # ---- timers ----------------------------------------------------------
     def tick(self, now):
+        if self._waiting_write and now>=self._waiting_write[2]:
+            token=self._waiting_write[0];self._waiting_write=None
+            self._event("FAILED",token,detail="application did not accept WRITE")
         if self._waiting and now >= self._waiting[1]:
             token = self._waiting[0]
             self._waiting = None

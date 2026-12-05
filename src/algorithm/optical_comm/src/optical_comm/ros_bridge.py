@@ -41,15 +41,19 @@ class OpticalCommNode:
         if not math.isfinite(settle) or settle<0 or not math.isfinite(self.turnaround) or self.turnaround<(self.timing.guard_symbols+1)*self.timing.period:
             raise ValueError("invalid startup/turnaround timing")
         cfg=rospy.get_param("~protocol",{})
-        self.frames=FrameCodec()
+        self.frame_format=rospy.get_param("~frame_format","legacy")
+        if self.frame_format not in ("legacy","whole_task"):raise ValueError("unknown frame_format")
+        self.ack_after_accept=self.frame_format=="whole_task"
+        self.frames=FrameCodec(8,8) if self.ack_after_accept else FrameCodec()
         self.tx=Transmitter(self.codec,self.frames,self.timing)
         self.rx=Receiver(self.codec,self.frames,self.timing)
-        protocol_cfg=derive_protocol_config(self.codec,self.frames,self.timing,self.turnaround,cfg)
+        protocol_cfg=derive_protocol_config(self.codec,self.frames,self.timing,self.turnaround,cfg,self.ack_after_accept)
         _,longest=frame_durations(self.codec,self.frames,self.timing)
         # Upper bound for one WRITE or READ including every retry; demo clients wait this long.
         self.operation_wait_bound=(protocol_cfg.max_retries+1)*(max(protocol_cfg.ack_timeout,protocol_cfg.read_timeout)+longest+self.turnaround)+protocol_cfg.ack_timeout
         self.protocol=Protocol(self.role,self.node_id,int(rospy.get_param("~leader_id",1)),
-                               protocol_cfg,rospy.get_param("~peers",[2,3]))
+                               protocol_cfg,rospy.get_param("~peers",[2,3]),
+                               max_payload_bits=self.frames.max_payload_bits,ack_after_accept=self.ack_after_accept)
         self.vision_mode=rospy.get_param("~vision_mode","brightness")
         self.vision=make_classifier(self.vision_mode,self.codec,
                                     vision=rospy.get_param("~vision",{}),
@@ -109,11 +113,14 @@ class OpticalCommNode:
             request_id=message.request_id or uuid.uuid4().hex[:12]
             try:
                 if not self.ready:raise ValueError("not ready: need light backend, requested camera exposure and idle-camera background")
-                names={1:"WRITE",2:"READ",3:"PROVIDE"}
+                names={1:"WRITE",2:"READ",3:"PROVIDE",4:"ACCEPT_WRITE"}
                 operation=names.get(message.operation)
                 if operation is None:raise ValueError("unknown operation")
                 now=self.clock.now()
-                if operation=="PROVIDE":
+                if operation=="ACCEPT_WRITE":
+                    if message.bits:raise ValueError("ACCEPT_WRITE must not carry data")
+                    self.protocol.accept_write(request_id,now)
+                elif operation=="PROVIDE":
                     self.protocol.provide_bits(request_id,message.bits,now)
                 else:
                     self.protocol.submit(operation,message.peer_id,message.bits,request_id,now)
@@ -203,6 +210,7 @@ class OpticalCommNode:
             self._flush()
             if now-self._last_status>=1:
                 state={"ready":ready,"role":self.role,"node_id":self.node_id,"vehicle":self.vehicle,
+                       "frame_format":self.frame_format,"ack_after_accept":self.ack_after_accept,
                        "state":self.protocol.state,"peer_id":self.protocol.peer_id,
                        "tx_busy":self.tx.busy,"vision_ready":self.vision.ready,
                        "appearance_supported":self.led.capabilities,"rx_errors":self.rx.errors,
