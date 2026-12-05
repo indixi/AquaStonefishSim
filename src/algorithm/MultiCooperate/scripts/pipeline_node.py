@@ -113,7 +113,11 @@ class PipelineNode:
                         previous=self.endpoint.round_id
                         acknowledge=self.endpoint.receive(msg.bits)
                         if self.endpoint.round_id!=previous:self.last_task_at=now
-                        if acknowledge:self.send_local(CommRequest.ACCEPT_WRITE,msg.request_id)
+                        if acknowledge:
+                            self.send_local(CommRequest.ACCEPT_WRITE,msg.request_id)
+                            rospy.loginfo('[申请发送ACK] %s round=%d token=%s local_accept_ms=%.1f new_round=%s',
+                                          self.name,self.endpoint.round_id,msg.request_id,(time.monotonic()-now)*1000,
+                                          self.endpoint.round_id!=previous)
                         else:
                             # Wait for this *local* delivery event before moving
                             # and disabling receive; there is no optical ACK.

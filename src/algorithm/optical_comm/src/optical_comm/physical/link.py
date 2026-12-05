@@ -71,7 +71,7 @@ class Transmitter:
 class Receiver:
     def __init__(self,codec,frames,timing):
         self.codec,self.frames,self.timing=codec,frames,timing
-        self.errors=0;self.last_error=""
+        self.errors=0;self.last_error="";self.last_error_detail={}
         self.sync_candidates_seen=0;self.sync_rejections=0;self.frames_received=0
         self.reset()
 
@@ -97,8 +97,22 @@ class Receiver:
         matching=sum((s==self.codec.sync_symbol and c>=self.timing.confidence)==sync for s,c in samples)
         return matching/len(samples)>=self.timing.vote_fraction
 
-    def _error(self,detail):
-        self.errors+=1;self.last_error=detail;self.reset()
+    def _error(self,detail,context=None):
+        self.errors+=1;self.last_error=detail
+        self.last_error_detail=context if context is not None else {"symbol_index":self.index}
+        self.reset()
+
+    def _window_diagnostics(self,start,end):
+        samples=[(t,s,c) for t,s,c in self.history if start<=t<=end]
+        valid=sum(s in self.codec.data_symbols and c>=self.timing.confidence for _,s,c in samples)
+        return dict(symbol_index=self.index,window_ms=(end-start)*1000,
+                    samples=len(samples),valid_samples=valid,
+                    required_samples=self.timing.min_samples,
+                    confidence_threshold=self.timing.confidence,vote_fraction=self.timing.vote_fraction,
+                    counts=dict(Counter(s for _,s,_ in samples)),
+                    confident_counts=dict(Counter(s for _,s,c in samples if c>=self.timing.confidence)),
+                    max_sample_gap_ms=max((b[0]-a[0] for a,b in zip(samples,samples[1:])),default=0)*1000,
+                    reason='insufficient_valid_samples' if valid<self.timing.min_samples else 'no_symbol_majority')
 
     def observe(self,now,symbol,confidence=1.0):
         if not math.isfinite(now) or not math.isfinite(confidence):
@@ -138,7 +152,7 @@ class Receiver:
             end=self.body_start+(self.index+1-self.timing.edge_margin)*period
             picked=self._vote(start,end,self.codec.data_symbols)
             if picked is None:
-                self._error("unreliable symbol window");return None
+                self._error("unreliable symbol window",self._window_diagnostics(start,end));return None
             self.bits+=self.codec.decode((picked,));self.index+=1
             try:
                 self.expected=self.frames.expected_bits(self.bits)

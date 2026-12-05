@@ -58,6 +58,7 @@ class ReceiveGateTest(unittest.TestCase):
         exec(compile(ast.Module(body=[cls],type_ignores=[]),'<adapter>','exec'),env)
         node=env['OpticalCommNode'].__new__(env['OpticalCommNode'])
         calls=[]
+        node.vehicle='follower_1';node.ros=NS(logwarn=lambda *a:calls.append('warning'))
         node.lock=threading.RLock();node.clock=NS(now=lambda:10.)
         node.controlled_receiver=True;node.receiver_enabled=True
         node.expected_exposure_ev=None;node.applied_exposure_ev=None
@@ -68,7 +69,7 @@ class ReceiveGateTest(unittest.TestCase):
         node.led=NS(ready=True,set_symbol=lambda *a,**k:calls.append('off'))
         node.tx=NS(busy=True,abort=lambda:calls.append('abort_tx'))
         node.rx=NS(reset=lambda:calls.append('reset_rx'))
-        node.protocol=NS(abort=lambda reason:calls.append('abort_protocol'))
+        node.protocol=NS(state='IDLE',abort=lambda reason:calls.append('abort_protocol'))
         node._flush=lambda:calls.append('flush')
         return node,calls
 

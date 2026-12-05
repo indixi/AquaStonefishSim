@@ -103,6 +103,8 @@ class OpticalCommNode:
                 self.vision.reset_background()
                 self._settle_until=max(self._settle_until,self.clock.now()+.5)
             else:
+                if self.tx.busy or self.protocol.state!='IDLE':
+                    self.ros.logwarn('[通信被驻留门控中断] %s state=%s tx_busy=%s',self.vehicle,self.protocol.state,self.tx.busy)
                 self.tx.abort();self._active_frame=None;self._was_ready=False
                 self.protocol.abort("local receive gate disabled")
                 self.led.set_symbol("OFF",force=True)
@@ -125,7 +127,7 @@ class OpticalCommNode:
 
     def _flush(self):
         for event in self.protocol.drain_events():
-            if event.kind in ("RETRY","FAILED"):
+            if event.kind in ("RETRY","FAILED","TX_FAILED"):
                 self.ros.logwarn("Optical %s %s peer=%s request=%s: %s; last_symbol=%s rx_errors=%d rx_last_error=%s camera_fps=%.1f",
                                  self.vehicle,event.kind,event.peer_id,event.request_id,event.detail,
                                  self._last_symbol,self.rx.errors,self.rx.last_error,self._camera_fps)
@@ -152,6 +154,7 @@ class OpticalCommNode:
                 else:
                     self.protocol.submit(operation,message.peer_id,message.bits,request_id,now)
             except ValueError as error:
+                self.ros.logwarn('[光通信请求被拒绝] %s operation=%s token=%s: %s',self.vehicle,message.operation,request_id,error)
                 self._publish_event("REJECTED",request_id,message.peer_id,detail=str(error))
             self._flush()
 
@@ -187,7 +190,10 @@ class OpticalCommNode:
             previous_errors=self.rx.errors
             frame=self.rx.observe(now,observation.symbol,observation.confidence)
             if self.rx.errors!=previous_errors:
-                self._publish_event("RX_REJECTED",detail=self.rx.last_error)
+                detail=json.dumps(self.rx.last_error_detail,sort_keys=True)
+                self.ros.logwarn('[光帧接收失败] %s state=%s expected_peer=%s error=%s detail=%s',
+                                 self.vehicle,self.protocol.state,self.protocol.peer_id,self.rx.last_error,detail)
+                self._publish_event("RX_REJECTED",detail=self.rx.last_error+' '+detail)
             if frame is not None:
                 self._last_received_frame={"kind":frame.kind.name,"address":frame.address,"payload_bits":len(frame.bits)}
                 self._next_tx_at=max(self._next_tx_at,now+self.turnaround)
@@ -223,6 +229,8 @@ class OpticalCommNode:
                     if frame is not None:
                         self._active_frame=frame;self.rx.reset()
                         self.tx.start(frame,now)
+                        if frame.kind.name=='ACK':
+                            self.ros.loginfo('[ACK开始发送] %s address=%d',self.vehicle,frame.address)
                 try:
                     symbol,finished=self.tx.step(now)
                     self.led.set_symbol(symbol)
@@ -230,6 +238,8 @@ class OpticalCommNode:
                         self.protocol.tx_done(finished,now)
                         self._active_frame=None;self.rx.reset()
                         self._publish_event("FRAME_SENT",detail=finished.kind.name)
+                        if finished.kind.name=='ACK':
+                            self.ros.loginfo('[ACK发送完成] %s address=%d',self.vehicle,finished.address)
                 except RuntimeError as error:
                     failed=self._active_frame;self._active_frame=None
                     self.led.set_symbol("OFF");self.rx.reset()
@@ -247,6 +257,7 @@ class OpticalCommNode:
                        "appearance_supported":self.led.capabilities,"rx_errors":self.rx.errors,
                        "rx_phase":"RECEIVING_FRAME" if self.rx.body_start is not None else "SEARCHING_SYNC",
                        "rx_pending_sync":len(self.rx.candidates),"rx_last_error":self.rx.last_error,
+                       "rx_last_error_detail":self.rx.last_error_detail,
                        "sync_candidates_seen":self.rx.sync_candidates_seen,"sync_rejections":self.rx.sync_rejections,
                        "frames_received":self.rx.frames_received,
                        "vision_mode":self.vision_mode,"vision_min_pixels":self.vision.min_pixels,
