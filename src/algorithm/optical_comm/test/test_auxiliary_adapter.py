@@ -204,6 +204,19 @@ class AuxiliaryAdapterTest(unittest.TestCase):
         self.assertEqual(len(node.rx.history), 0)
         self.assertEqual(node._last_symbol, 'UNKNOWN')
 
+    def test_local_completion_event_follows_actual_auxiliary_output_once(self):
+        node=self.node();events=[]
+        node.vehicle='leader';node.ros.loginfo=lambda *args:None
+        node._publish_event=lambda *args,**kwargs:events.append((args,kwargs))
+        command=dict(mode='pulse',key='1:pulse',off_seconds=.3,green_seconds=.45,tail_seconds=.2)
+        node.aux.accept(command,10.,not_before=10.6)
+        node._aux_output(10.4,'OFF')
+        node.aux.accept(command,10.9)
+        node._aux_output(11.,'GREEN')
+        self.assertEqual(events,[])
+        node._aux_output(11.56,'OFF');node._aux_output(11.6,'OFF')
+        self.assertEqual(events,[(('AUXILIARY_SENT',),dict(request_id='1:pulse',detail='pulse'))])
+
 
 if __name__ == '__main__':
     unittest.main()

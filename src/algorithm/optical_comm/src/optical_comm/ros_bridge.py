@@ -116,6 +116,14 @@ class OpticalCommNode:
                 self.aux.accept(value,self.clock.now(),not_before=self._next_tx_at)
             except (ValueError,KeyError,TypeError) as error:self.ros.logwarn_throttle(5,'Invalid auxiliary light request: %s',error)
 
+    def _aux_output(self,now,symbol):
+        auxiliary=getattr(self,'aux',None)
+        if auxiliary:
+            key=auxiliary.output(now,symbol)
+            if key is not None:
+                self._publish_event('AUXILIARY_SENT',request_id=key,detail='pulse')
+                self.ros.loginfo('[START广播发送完成] %s key=%s',self.vehicle,key)
+
     def _aux_image(self,message,observation):
         # Share foreground pixels, not the dominant-symbol decision. Background
         # surfaces must not become extra lamps in auxiliary mode.
@@ -292,6 +300,7 @@ class OpticalCommNode:
                 try:
                     symbol,finished=self.tx.step(now)
                     self.led.set_symbol(symbol if self.tx.busy or finished is not None else aux_symbol)
+                    if not self.tx.busy and finished is None:self._aux_output(now,aux_symbol)
                     if finished is not None:
                         self.protocol.tx_done(finished,now)
                         self._active_frame=None;self.rx.reset()
@@ -305,6 +314,7 @@ class OpticalCommNode:
                     if failed:self.protocol.tx_failed(failed,now,str(error))
             else:
                 self.led.set_symbol(aux_symbol)
+                self._aux_output(now,aux_symbol)
             self._flush()
             self._sync_ack_context()
             if now-self._last_status>=1:

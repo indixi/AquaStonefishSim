@@ -3,7 +3,7 @@ import math
 
 DEFAULTS=dict(stable_frames=3,stable_seconds=.08,max_image_gap=.2,
               start_off_seconds=.3,start_green_seconds=.45,start_tail_seconds=.2,
-              start_min_green=.25,start_min_off=.12,start_confirm_timeout=2.,
+              start_min_green=.25,start_min_off=.12,start_confirm_timeout=2.,start_transmit_timeout=5.,
               departure_beacon_seconds=3.,sync_period=.2,sync_pairs=3,
               sync_settle_seconds=.25,sync_clear_timeout=5.)
 
@@ -23,7 +23,7 @@ class ScenarioSignals:
         self._reset_round()
 
     def _reset_round(self):
-        self.start_at=None;self.departed_at=None;self.start_confirmed=False;self.start_failed=False
+        self.start_at=None;self.start_sent_at=None;self.departed_at=None;self.start_confirmed=False;self.start_failed=False
         self.rendezvous_ready=False;self.suppressed=False
         self.wake_at=None;self.report_ready=False;self.sync_stage=0
         self._reset_observations()
@@ -48,6 +48,21 @@ class ScenarioSignals:
         if self.identity!=1 or not self.round_id:raise ValueError('only armed leader starts broadcast')
         if self.start_at is None:self.start_at=now;self._reset_observations()
 
+    def start_sent(self,key,now):
+        # Local optical driver completion only; this is not a peer ACK.
+        if (self.identity!=1 or self.start_at is None or self.start_sent_at is not None
+                or self.start_failed or key!='%d:pulse'%self.round_id):return False
+        self.start_sent_at=now
+        self._reset_observations()
+        return True
+
+    def diagnostics(self,now):
+        return dict(colors=None if self.colors is None else sorted(self.colors),
+                    stable_frames=self.count,image_age=None if self.last_at is None else now-self.last_at,
+                    green_qualified=self.green_qualified,tail_qualified=self.tail_qualified,
+                    start_transmitted=self.start_sent_at is not None,
+                    response_elapsed=None if self.start_sent_at is None else now-self.start_sent_at)
+
     def observe(self,colors,now):
         colors=frozenset(colors)
         if not colors<= {'BLUE','GREEN'}:raise ValueError('invalid auxiliary colors')
@@ -69,7 +84,8 @@ class ScenarioSignals:
         if not stable:return
         if self.identity==1:
             if self.start_at is not None and not self.start_confirmed and not self.start_failed:
-                if now>=self.start_at+self.pulse_duration and colors=={'BLUE','GREEN'}:
+                if (self.start_sent_at is not None and now<=self.start_sent_at+self.cfg['start_confirm_timeout']
+                        and colors=={'BLUE','GREEN'}):
                     self.start_confirmed=True;self.events.append('START_CONFIRMED')
             elif self.phase=='docked' and self.docked and not self.rendezvous_ready and colors=={'BLUE','GREEN'}:
                 self.rendezvous_ready=True;self.wake_at=now;self.events.append('RENDEZVOUS_READY')
@@ -86,7 +102,10 @@ class ScenarioSignals:
 
     def tick(self,now):
         if self.start_at is not None and not self.start_confirmed and not self.start_failed:
-            if now>self.start_at+self.pulse_duration+self.cfg['start_confirm_timeout']:
+            if self.start_sent_at is None:
+                if now-self.start_at>self.cfg['start_transmit_timeout']:
+                    self.start_failed=True;self.events.append('START_TX_TIMEOUT')
+            elif now-self.start_sent_at>self.cfg['start_confirm_timeout']:
                 self.start_failed=True;self.events.append('START_TIMEOUT')
         if self.wake_at is not None and not self.report_ready and now-self.wake_at>self.cfg['sync_clear_timeout']:
             self.wake_at=None;self.events.append('RENDEZVOUS_TIMEOUT')

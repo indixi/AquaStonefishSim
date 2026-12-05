@@ -117,7 +117,8 @@ class PipelineNode:
             elif event=='START_CONFIRMED' and self.leader and self.leader.pending:
                 self.leader.on_event('START_OBSERVED',self.leader.pending['request_id'],0,now=now)
                 rospy.loginfo('[出发响应已识别] leader 已快速识别一蓝一绿，开始自身探索')
-            elif event=='START_TIMEOUT':self.fail('未在观察窗口内识别到两台出发响应；不自动重发START')
+            elif event=='START_TIMEOUT':self.fail('未在观察窗口内识别到两台出发响应；不自动重发START；辅助识别='+json.dumps(self.signals.diagnostics(now)))
+            elif event=='START_TX_TIMEOUT':self.fail('本机START广播未按时完成，尚未进入出发响应观察窗口')
             elif event=='RENDEZVOUS_TIMEOUT':self.fail('同步提示后到位灯未熄灭，停止发起数据通信')
             elif event=='BEACONS_OFF':rospy.loginfo('[到位灯已熄灭] leader 开始结果请求通信')
             elif event=='RENDEZVOUS_READY':rospy.loginfo('[光学汇合确认] leader 已识别两台到位灯，准备请求搜索结果')
@@ -132,6 +133,10 @@ class PipelineNode:
             if msg.node_id!=self.identity:return
             now=time.monotonic()
             try:
+                if msg.kind=='AUXILIARY_SENT':
+                    if self.signals and self.signals.start_sent(msg.request_id,now):
+                        rospy.loginfo('[开始观察出发响应] 第%d轮，START已发完，最多等待%.2f秒，识别两色即结束',self.endpoint.round_id,self.signals.cfg['start_confirm_timeout'])
+                    return
                 if self.leader:
                     pending=self.leader.pending
                     task_ack=(self.leader.phase=='distributing' and pending is not None and
@@ -267,7 +272,8 @@ class PipelineNode:
                             error=self.leader.error if self.leader else self.error,
                             elapsed_seconds=(self.finished_at or now)-self.created)
                 if self.signals:result.update(scene_auxiliary=True,auxiliary_mode=self.signals.command(now)['mode'],
-                                              start_responses_seen=self.signals.start_confirmed,rendezvous_lights_seen=self.signals.rendezvous_ready)
+                                              start_responses_seen=self.signals.start_confirmed,rendezvous_lights_seen=self.signals.rendezvous_ready,
+                                              auxiliary_observation=self.signals.diagnostics(now))
                 if self.leader:result.update(found=self.leader.found,round_results=self.leader.results,history=self.leader.history,
                                              pending=None if not self.leader.pending else {k:v for k,v in self.leader.pending.items() if k!='bits'})
                 self.status.publish(String(data=json.dumps(result)))

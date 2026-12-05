@@ -22,6 +22,7 @@ class SignalsTest(unittest.TestCase):
         n=ScenarioSignals(1);n.update(1,'armed',True,0);n.begin_start(0)
         self.feed(n,('GREEN','BLUE'),.2)
         self.assertEqual(n.drain_events(),[])  # own broadcast is not evidence
+        n.start_sent('1:pulse',.95)
         self.feed(n,('GREEN',),1.)
         self.assertEqual(n.drain_events(),[])
         self.feed(n,('GREEN','BLUE'),1.2)
@@ -56,9 +57,27 @@ class SignalsTest(unittest.TestCase):
 
     def test_missing_response_times_out_without_resending_start(self):
         n=ScenarioSignals(1);n.update(1,'armed',True,0);n.begin_start(0)
+        n.start_sent('1:pulse',.95)
         n.tick(5)
         self.assertEqual(n.drain_events(),['START_TIMEOUT'])
         self.assertEqual(n.command(5)['mode'],'off')
+
+    def test_response_window_starts_after_local_transmission_not_request(self):
+        n=ScenarioSignals(1);n.update(1,'armed',True,0);n.begin_start(0)
+        n.tick(3.)  # queue/turnaround delays must not spend the response window
+        self.assertEqual(n.drain_events(),[])
+        self.assertTrue(n.start_sent('1:pulse',3.1))
+        self.assertFalse(n.start_sent('1:pulse',4.))  # duplicate cannot extend deadline
+        self.feed(n,('GREEN','BLUE'),4.8)
+        self.assertEqual(n.drain_events(),['START_CONFIRMED'])
+
+    def test_missing_transmission_and_stale_round_event_do_not_open_window(self):
+        n=ScenarioSignals(1);n.update(2,'armed',True,0);n.begin_start(0)
+        self.assertFalse(n.start_sent('1:pulse',1.))
+        self.feed(n,('GREEN','BLUE'),1.2)
+        self.assertEqual(n.drain_events(),[])
+        n.tick(5.1)
+        self.assertEqual(n.drain_events(),['START_TX_TIMEOUT'])
 
 
 if __name__=='__main__':unittest.main()

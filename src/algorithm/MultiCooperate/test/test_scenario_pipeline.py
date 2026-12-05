@@ -48,6 +48,8 @@ class ScenarioPipelineTest(unittest.TestCase):
                     if action['kind']=='execute':executed[i]=now
                 if i in executed and now-executed[i]>2:node.observe_execution(node.round_id,True,i==2)
                 lamps[i].accept(helpers[i].command(now),now)
+                key=lamps[i].output(now,lamps[i].symbol(now))
+                if key is not None:helpers[i].start_sent(key,now)
             if query is not None and helpers[2].suppressed and helpers[3].suppressed:break
         self.assertEqual(set(executed),{1,2,3})
         self.assertGreaterEqual(executed[1],max(executed[2],executed[3]))
