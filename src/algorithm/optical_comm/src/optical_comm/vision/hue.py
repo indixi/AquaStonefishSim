@@ -60,6 +60,7 @@ class HueClassifier:
         self._background = None
         self._count = 0
         self.debug_image = None
+        self.symbol_image = None  # 0=rejected/OFF, 1=accepted BLUE, 2=accepted GREEN
         self.pixel_counts = {symbol:0 for symbol in self.centers}
 
     def _match_hues(self, pixels, span):
@@ -86,6 +87,7 @@ class HueClassifier:
         if self._background is not None and self._background.shape != value.shape:
             self.reset_background()
         self.debug_image = np.zeros_like(array)
+        self.symbol_image = np.zeros(array.shape[:2],dtype=np.uint8)
         self.pixel_counts = {symbol:0 for symbol in self.centers}
         maximum = value.max(axis=2)
         delta = maximum - value.min(axis=2)
@@ -118,6 +120,10 @@ class HueClassifier:
         nearest, accepted = self._match_hues(pixels, delta[candidate])
         counts = np.bincount(nearest[accepted], minlength=len(symbols))
         self.pixel_counts = dict(zip(symbols, map(int, counts)))
+        labels=np.zeros(len(pixels),dtype=np.uint8)
+        for symbol,label in (('BLUE',1),('GREEN',2)):
+            if symbol in symbols:labels[accepted & (nearest==symbols.index(symbol))]=label
+        self.symbol_image[candidate]=labels
         # Gray: passes brightness/change gates but fails hue acceptance.
         # Full-brightness colors: pixels actually counted by the classifier.
         display = np.full((len(pixels),3),60,dtype=np.uint8)

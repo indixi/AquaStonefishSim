@@ -2,10 +2,12 @@ signals:
   stable_frames: 3
   stable_seconds: 0.08
   max_image_gap: 0.2
-  start_off_seconds: 0.3
-  start_green_seconds: 0.45
+  start_off_seconds: 0.4
+  start_green_seconds: 0.8
   start_tail_seconds: 0.2
   start_min_green: 0.25
+  start_max_green: 1.2
+  start_listen_timeout: 120.0
   start_min_off: 0.12
   start_confirm_timeout: 5.0
   start_transmit_timeout: 5.0

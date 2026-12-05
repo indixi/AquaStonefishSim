@@ -14,6 +14,7 @@ from .drivers.clock import MonotonicClock
 from .drivers.stonefish_led import LedDriver
 from .auxiliary import AuxiliaryLights
 from .vision.presence import ColorPresence
+from .vision.lamp_roi import StartLampROI
 
 class OpticalCommNode:
     def __init__(self):
@@ -71,6 +72,9 @@ class OpticalCommNode:
         self.vision=make_classifier(self.vision_mode,self.codec,
                                     vision=rospy.get_param("~vision",{}),
                                     hue_vision=hue_settings)
+        self.start_roi=(StartLampROI(self.presence.min_pixels)
+                        if self.scene_auxiliary and self.role=='follower' else None)
+        self._last_aux_detail={}
         self.led=LedDriver(self.vehicle,self.codec,rospy.get_param("~symbols"))
         self._settle_until=self.clock.now()+settle
         self._next_tx_at=0.;self._active_frame=None;self._was_ready=False
@@ -127,8 +131,16 @@ class OpticalCommNode:
     def _aux_image(self,message,observation):
         # Share foreground pixels, not the dominant-symbol decision. Background
         # surfaces must not become extra lamps in auxiliary mode.
-        colors=self.presence.classify(self.vision.pixel_counts)
-        self.aux_observations.publish(self.String(data=json.dumps(dict(colors=colors,image_stamp=message.header.stamp.to_sec(),counts=self.vision.pixel_counts))))
+        roi=getattr(self,'start_roi',None)
+        use_roi=roi is not None and self.aux.command.get('purpose')=='start'
+        counts=roi.counts(self.vision.symbol_image) if use_roi else self.vision.pixel_counts
+        colors=self.presence.classify(counts)
+        self._last_aux_detail=dict(source='task_lamp_roi' if use_roi else 'full_frame',counts=counts,
+                                   full_counts=self.vision.pixel_counts,
+                                   roi_ready=roi.ready if use_roi else None,
+                                   roi_support_pixels=roi.support_pixels if use_roi else None)
+        self.aux_observations.publish(self.String(data=json.dumps(dict(colors=colors,
+            image_stamp=message.header.stamp.to_sec(),**self._last_aux_detail))))
         return colors
 
     def _receive_enabled(self,message):
@@ -160,6 +172,7 @@ class OpticalCommNode:
             if value!=self.applied_exposure_ev:
                 self.applied_exposure_ev=value
                 self.vision.reset_background()
+                if getattr(self,'start_roi',None):self.start_roi.reset()
 
     def _publish_event(self,kind,request_id="",peer=0,bits="",detail=""):
         msg=self.EventMessage()
@@ -236,6 +249,10 @@ class OpticalCommNode:
             try:
                 observation=self.vision.classify(image)
                 self._last_symbol=observation.symbol
+                roi=getattr(self,'start_roi',None)
+                if roi is not None:
+                    if not self.vision.ready:roi.reset()
+                    else:roi.observe(self.vision.symbol_image,now)
             except ValueError as error:
                 self.ros.logwarn_throttle(5,"Optical image rejected: "+str(error));return
             label="BACKGROUND" if not self.vision.ready else observation.symbol+" -> "+("OFF" if observation.symbol=="UNKNOWN" else observation.symbol)
@@ -258,6 +275,11 @@ class OpticalCommNode:
                                  self.vehicle,self.protocol.state,self.protocol.peer_id,self.rx.last_error,detail)
                 self._publish_event("RX_REJECTED",detail=self.rx.last_error+' '+detail)
             if frame is not None:
+                if getattr(self,'start_roi',None) is not None and frame.kind.name=='WRITE' and frame.address==self.node_id:
+                    if self.start_roi.lock(now):
+                        self.ros.loginfo('[START灯区锁定] %s 蓝绿切换像素=%d',self.vehicle,self.start_roi.support_pixels)
+                    else:
+                        self.ros.logwarn('[START灯区未锁定] %s 没有足够的蓝绿切换像素，禁止用整图杂色代替START',self.vehicle)
                 self._last_received_frame={"kind":frame.kind.name,"address":frame.address,"payload_bits":len(frame.bits)}
                 self._next_tx_at=max(self._next_tx_at,now+self.turnaround)
                 self.protocol.receive(frame,now)
@@ -273,6 +295,13 @@ class OpticalCommNode:
         counts=detector.pixel_counts if observation is not None else {}
         lines=[label," ".join("%s:%d"%(k,v) for k,v in counts.items())+" min:%d"%self.vision.min_pixels,
                "COLOR=counted pixels; GRAY=rejected hue"]
+        roi=getattr(self,'start_roi',None)
+        if observation is not None and roi is not None and self.aux.command.get('purpose')=='start':
+            selected=roi.counts(detector.symbol_image)
+            lines.append('START ROI ready=%s BLUE:%d GREEN:%d'%(roi.ready,selected['BLUE'],selected['GREEN']))
+            if roi.ready and roi.mask.shape==canvas.shape[:2]:
+                contours,_=cv2.findContours(roi.mask.astype(np.uint8),cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
+                cv2.drawContours(canvas,contours,-1,(255,255,255),1)
         for i,line in enumerate(lines):
             cv2.putText(canvas,line,(8,20+i*20),cv2.FONT_HERSHEY_SIMPLEX,.45,(255,255,255),1,cv2.LINE_AA)
         result=self.cv.cv2_to_imgmsg(canvas,encoding="bgr8");result.header=message.header
@@ -320,6 +349,7 @@ class OpticalCommNode:
             if now-self._last_status>=1:
                 state={"ready":ready,"role":self.role,"node_id":self.node_id,"vehicle":self.vehicle,
                        "scene_auxiliary":self.scene_auxiliary,"ack_without_preamble":self.ack_without_preamble,
+                       "auxiliary_detection":getattr(self,'_last_aux_detail',{}),
                        "controlled_receiver":self.controlled_receiver,"receiver_enabled":self.receiver_enabled,
                        "frame_format":self.frame_format,"ack_after_accept":self.ack_after_accept,
                        "state":self.protocol.state,"peer_id":self.protocol.peer_id,

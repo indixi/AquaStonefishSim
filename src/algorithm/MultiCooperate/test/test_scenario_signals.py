@@ -113,5 +113,23 @@ class SignalsTest(unittest.TestCase):
             self.feed(n,(),1. if reset=='gap' else .65,4)
             self.assertEqual(n.drain_events(),[])
 
+    def test_overlong_green_then_off_never_becomes_a_late_start(self):
+        n=ScenarioSignals(2);n.update(1,'armed',True,0)
+        self.feed(n,(),0,6)
+        self.feed(n,('GREEN',),.24,1200)
+        self.feed(n,(),48.3,4)
+        self.assertEqual(n.drain_events(),[])
+        # Continuous samples: reject the long pulse itself, not just the gap.
+        n=ScenarioSignals(2);n.update(1,'armed',True,0)
+        self.feed(n,(),0,6);self.feed(n,('GREEN',),.24,60);self.feed(n,(),2.64,4)
+        self.assertEqual(n.drain_events(),[])
+
+    def test_armed_wait_expiry_rejects_later_fresh_color_pulse(self):
+        n=ScenarioSignals(2);n.update(1,'armed',True,0)
+        n.tick(121.)
+        self.assertEqual(n.drain_events(),['START_LISTEN_TIMEOUT'])
+        self.feed(n,(),122.,6);self.feed(n,('GREEN',),122.24,20);self.feed(n,(),123.04,4)
+        self.assertEqual(n.drain_events(),[])
+
 
 if __name__=='__main__':unittest.main()

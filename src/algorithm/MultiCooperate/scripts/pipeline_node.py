@@ -104,6 +104,7 @@ class PipelineNode:
                 if not math.isfinite(stamp) or stamp<=0 or not -.02<=rospy.Time.now().to_sec()-stamp<=.25:return
                 if self.last_aux_stamp is not None and stamp<=self.last_aux_stamp:return
                 self.last_aux_stamp=stamp
+                self.last_aux_detection={k:value.get(k) for k in ('source','counts','full_counts','roi_ready','roi_support_pixels')}
                 self.signals.observe(value['colors'],now)
                 self.consume_signals(now)
             except (ValueError,KeyError,TypeError) as error:
@@ -119,6 +120,7 @@ class PipelineNode:
                 rospy.loginfo('[出发响应已识别] leader 已快速识别一蓝一绿，开始自身探索')
             elif event=='START_TIMEOUT':self.fail('未在观察窗口内识别到两台出发响应；不自动重发START；辅助识别='+json.dumps(self.signals.diagnostics(now)))
             elif event=='START_TX_TIMEOUT':self.fail('本机START广播未按时完成，尚未进入出发响应观察窗口')
+            elif event=='START_LISTEN_TIMEOUT':self.fail('等待有效START超时，停止等待；辅助识别='+json.dumps(self.signals.diagnostics(now)))
             elif event=='RENDEZVOUS_TIMEOUT':self.fail('同步提示后到位灯未熄灭，停止发起数据通信')
             elif event=='BEACONS_OFF':rospy.loginfo('[到位灯已熄灭] leader 开始结果请求通信')
             elif event=='RENDEZVOUS_READY':rospy.loginfo('[光学汇合确认] leader 已识别两台到位灯，准备请求搜索结果')
@@ -273,7 +275,8 @@ class PipelineNode:
                             elapsed_seconds=(self.finished_at or now)-self.created)
                 if self.signals:result.update(scene_auxiliary=True,auxiliary_mode=self.signals.command(now)['mode'],
                                               start_responses_seen=self.signals.start_confirmed,rendezvous_lights_seen=self.signals.rendezvous_ready,
-                                              auxiliary_observation=self.signals.diagnostics(now))
+                                              auxiliary_observation=self.signals.diagnostics(now),
+                                              auxiliary_detection=getattr(self,'last_aux_detection',{}))
                 if self.leader:result.update(found=self.leader.found,round_results=self.leader.results,history=self.leader.history,
                                              pending=None if not self.leader.pending else {k:v for k,v in self.leader.pending.items() if k!='bits'})
                 self.status.publish(String(data=json.dumps(result)))

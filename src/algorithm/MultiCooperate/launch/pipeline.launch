@@ -1,5 +1,5 @@
 <launch>
-  <arg name="data_dir" default="$(env HOME)/.ros/multi_cooperate/pipeline"/>
+  <arg name="data_dir" default="$(env HOME)/.ros/multi_cooperate/pipeline_close"/>
   <arg name="config_dir" default="$(find multi_cooperate)/config/communication"/>
   <arg name="mission_file" default="$(find multi_cooperate)/config/mission.yaml"/>
   <arg name="execution_file" default="$(find multi_cooperate)/config/execution.yaml"/>

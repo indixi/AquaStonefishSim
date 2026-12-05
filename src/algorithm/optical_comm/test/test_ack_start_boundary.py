@@ -9,12 +9,12 @@ from optical_comm.protocol.frame import Frame, FrameCodec, Kind
 
 
 class AckStartBoundaryTest(unittest.TestCase):
-    def exchange(self, camera_hz, camera_phase, guarded=True):
+    def exchange(self, camera_hz, camera_phase, guarded=True, signal_config=None):
         codec, frames, timing = make_codec('hue_1bit'), FrameCodec(8, 8), Timing()
         follower_tx = Transmitter(codec, frames, timing, ack_without_preamble=True)
         leader_rx = Receiver(codec, frames, timing)
         leader_rx.set_ack_context(2)
-        leader_signals, follower_signals = ScenarioSignals(1), ScenarioSignals(2)
+        leader_signals, follower_signals = ScenarioSignals(1,signal_config), ScenarioSignals(2,signal_config)
         leader_signals.update(1, 'armed', True, 0.)
         follower_signals.update(1, 'armed', True, 0.)
         leader_lamp = AuxiliaryLights()
@@ -67,7 +67,10 @@ class AckStartBoundaryTest(unittest.TestCase):
                     self.assertGreaterEqual(first_green, ack_at + .6 + .3 - 1e-9)
 
     def test_unprotected_boundary_reproduces_missed_start(self):
-        target, received, starts, ack_at, ack_finished, first_green = self.exchange(30, .75, guarded=False)
+        # Preserve the original shorter-pulse counterexample independently of
+        # the now-longer default START, which itself adds OFF acquisition time.
+        target, received, starts, ack_at, ack_finished, first_green = self.exchange(
+            30, .75, guarded=False, signal_config=dict(start_off_seconds=.3,start_green_seconds=.45))
         self.assertEqual(received, [target])
         self.assertLess(ack_at, ack_finished)
         self.assertLess(first_green, ack_at + .6 + .3)
