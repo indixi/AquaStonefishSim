@@ -3,7 +3,25 @@ import math
 from geometry_msgs.msg import Point
 from visualization_msgs.msg import Marker, MarkerArray
 
-PALETTE=[(0.1,0.7,1.0),(1.0,0.5,0.1),(0.6,0.3,1.0),(0.2,0.9,0.5)]
+PALETTE=[(1.0,.71,.20),(.31,.75,1.0),(.78,.53,.96),(.2,.9,.5)]
+ROBOT_MESH="package://aquaflow_stonefish/model/robot/bricsbot/bricsbot_stonefish_baked.obj"
+
+def quaternion_product(a,b):
+    x,y,z,w=a;u,v,s,t=b
+    return (w*u+x*t+y*s-z*v,w*v-x*s+y*t+z*u,w*s+x*v-y*u+z*t,w*t-x*u-y*v-z*s)
+
+def robot_marker(robot,index,orientation=None):
+    x,y,z,yaw=robot['pose']
+    body=orientation or (0.,0.,math.sin(yaw/2),math.cos(yaw/2))
+    # Match the current Stonefish visual, not the differently aligned old OBJ.
+    correction=(-math.sqrt(.5),0.,0.,math.sqrt(.5))
+    offset=quaternion_product(quaternion_product(body,(-.0008,0.,-.002,0.)),(-body[0],-body[1],-body[2],body[3]))
+    m=marker('robots',index,Marker.MESH_RESOURCE,z,(1.,1.,1.))
+    m.mesh_resource=ROBOT_MESH;m.mesh_use_embedded_materials=True
+    m.pose.position=Point(x+offset[0],y+offset[1],z+offset[2])
+    q=quaternion_product(body,correction)
+    m.pose.orientation.x,m.pose.orientation.y,m.pose.orientation.z,m.pose.orientation.w=q
+    return m
 def marker(ns,mid,kind,depth,color=(1,1,1),alpha=1.0):
     m=Marker()
     m.header.frame_id="world_ned"
@@ -22,47 +40,53 @@ def label(ns,mid,text,point,depth,color=(1,1,1),size=0.17):
     m.text=text; m.scale.z=size
     m.pose.position=Point(float(point[0]),float(point[1]),depth)
     return m
-def scene_markers(scene,trial=None):
+def scene_markers(scene,trial=None,orientations=None):
     out=MarkerArray(); z=scene["depth"]
+    orientations=orientations or {}
+    xmin,xmax,ymin,ymax=scene['bounds']
+    floor=marker('map_floor',0,Marker.CUBE,z,(.055,.085,.12),.85)
+    floor.pose.position=Point((xmin+xmax)/2,(ymin+ymax)/2,z+.18)
+    floor.scale.x=xmax-xmin;floor.scale.y=ymax-ymin;floor.scale.z=.025
+    grid=marker('map_grid',0,Marker.LINE_LIST,z,(.22,.31,.39),.35);grid.scale.x=.008
+    for x in range(math.ceil(xmin),math.floor(xmax)+1):grid.points.extend([Point(x,ymin,z+.15),Point(x,ymax,z+.15)])
+    for y in range(math.ceil(ymin),math.floor(ymax)+1):grid.points.extend([Point(xmin,y,z+.15),Point(xmax,y,z+.15)])
+    out.markers.extend([floor,grid,line('map_extent',0,[(xmin,ymin),(xmax,ymin),(xmax,ymax),(xmin,ymax),(xmin,ymin)],z+.14,(.32,.45,.54),.018)])
+    max_probability=max(r['probability'] for r in scene['regions'])
     for i,r in enumerate(scene["regions"]):
         v=r["vertices"]; p=r["probability"]
-        color=(p,0.25+0.65*p,1-p*0.7)
-        m=marker("regions",i,Marker.TRIANGLE_LIST,z,color,0.38)
-        m.points=[Point(float(q[0]),float(q[1]),z) for j in range(1,len(v)-1) for q in (v[0],v[j],v[j+1])]
+        strength=p/max_probability if max_probability else 0.
+        color=(.15,.38+.30*strength,.52+.25*strength)
+        m=marker("regions",i,Marker.TRIANGLE_LIST,z,color,.22+.23*strength)
+        m.points=[Point(float(q[0]),float(q[1]),z+.08) for j in range(1,len(v)-1) for q in (v[0],v[j+1],v[j])]
         out.markers.extend([m,line("boundaries",i,v+[v[0]],z,color)])
         center=[sum(q[k] for q in v)/len(v) for k in (0,1)]
-        out.markers.append(label("region_labels",i,"R{}  p={:.3f}  A={:.2f}m2".format(r["id"],p,r["area"]),center,z-0.12))
+        out.markers.append(label("region_labels",i,"R{:02d}  {:.1f}%\n{:.2f} m^2".format(r["id"],100*p,r["area"]),center,z-.22,(.80,.92,.97),.16))
         if trial and trial["target_region_id"]==r["id"]:
-            out.markers.append(line("target_truth",i,v+[v[0]],z-0.02,(1,0.1,0.1),0.09))
+            out.markers.append(line("target_truth",i,v+[v[0]],z-.01,(1.,.48,.38),.045))
     for i,r in enumerate(scene["robots"]):
         x,y,rz,yaw=r["pose"]
-        m=marker("robots",i,Marker.MESH_RESOURCE,rz,PALETTE[i%4])
-        m.mesh_resource="package://aquaflow_stonefish/model/robot/bricsbot/bot_shark_stonefish.obj"
-        m.pose.position=Point(x,y,rz)
-        # Same mesh roll/yaw correction as the existing BricsBot URDF.
-        a=-math.pi/2; b=yaw-math.pi/2
-        m.pose.orientation.x=math.sin(a/2)*math.cos(b/2)
-        m.pose.orientation.y=math.sin(a/2)*math.sin(b/2)
-        m.pose.orientation.z=math.cos(a/2)*math.sin(b/2)
-        m.pose.orientation.w=math.cos(a/2)*math.cos(b/2)
-        out.markers.extend([m,label("robot_labels",i,r["name"],[x,y],rz-0.35,PALETTE[i%4])])
+        m=robot_marker(r,i,orientations.get(r['name']))
+        out.markers.extend([m,label("robot_labels",i,r["name"],[x,y],rz-.33,PALETTE[i%4],.14)])
     idx=0
     for g in scene["rendezvous"]:
+        poses=list(g['poses'].values())
+        center=[sum(p[k] for p in poses)/len(poses) for k in (0,1)]
+        out.markers.append(label('meeting_labels',g['id'],'G{}  RENDEZVOUS'.format(g['id']),[center[0],center[1]-.65],z-.15,(.66,.75,.83),.14))
         for name,pose in g["poses"].items():
             x,y,rz,yaw=pose
-            m=marker("rendezvous",idx,Marker.ARROW,rz,(1,1,0.1))
-            m.scale.x=0.045; m.scale.y=0.10; m.scale.z=0.12
-            m.points=[Point(x,y,rz-0.05),Point(x+0.55*math.cos(yaw),y+0.55*math.sin(yaw),rz-0.05)]
-            out.markers.extend([m,label("meeting_labels",idx,"G{} {}".format(g["id"],name),[x,y],rz-0.55)])
+            m=marker("rendezvous",idx,Marker.ARROW,rz,(.61,.72,.79),.55)
+            m.scale.x=.025; m.scale.y=.065; m.scale.z=.08
+            m.points=[Point(x,y,rz+.04),Point(x+.35*math.cos(yaw),y+.35*math.sin(yaw),rz+.04)]
+            out.markers.append(m)
             idx+=1
     return out
 def plan_markers(result,depth,color):
     out=MarkerArray()
     for i,c in enumerate(result["coverage"]):
-        out.markers.extend([line("coverage",i,c["points"],depth-0.03,color,0.045),
-            label("coverage_times",i,"R{} M{} {:.1f}s".format(c["region_id"],c["mode"],c["time"]),c["entry"],depth-0.25,color)])
+        out.markers.extend([line("coverage",i,c["points"],depth-0.03,color,0.025),
+            label("coverage_times",i,"R{} M{} {:.1f}s".format(c["region_id"],c["mode"],c["time"]),c["entry"],depth-0.25,color,.13)])
         for key,col in (("entry",(0.1,1,0.1)),("exit",(1,0.1,0.1))):
-            m=marker(key,i,Marker.SPHERE,depth,col);m.scale.x=m.scale.y=m.scale.z=0.12
+            m=marker(key,i,Marker.SPHERE,depth,col);m.scale.x=m.scale.y=m.scale.z=0.075
             m.pose.position=Point(c[key][0],c[key][1],depth-0.03);out.markers.append(m)
     for i,t in enumerate(result["transit"]):
         out.markers.append(line("transit",i,t["points"],depth-0.02,color,0.022))

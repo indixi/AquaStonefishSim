@@ -83,6 +83,13 @@ class ReceiveGateTest(unittest.TestCase):
         self.assertFalse(node.ready) # short settling window before rebuilding background
         node._receive_enabled(NS(data=True));self.assertEqual(calls.count('background'),1)
 
+    def test_scene_return_keeps_calibrated_berth_background(self):
+        node,calls=self.node();node.scene_auxiliary=True
+        node._receive_enabled(NS(data=False));calls.clear()
+        node._receive_enabled(NS(data=True))
+        self.assertNotIn('background',calls)
+        self.assertIn('reset_rx',calls)
+
     def test_disabled_image_updates_freshness_without_background_learning(self):
         node,_=self.node();node.receiver_enabled=False
         node._last_image_at=None;node._image_count=0;node._image_window_start=10.;node._camera_fps=0

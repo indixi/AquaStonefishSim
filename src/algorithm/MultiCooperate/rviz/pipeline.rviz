@@ -1,29 +1,34 @@
 Panels:
 - Class: rviz/Displays
   Name: Displays
+- Class: rviz/Views
+  Name: Views
 Visualization Manager:
   Class: ''
   Global Options:
-    Background Color: 24; 30; 42
+    Background Color: 16; 22; 32
     Fixed Frame: world_ned
     Frame Rate: 30
   Displays:
   - Class: rviz/MarkerArray
-    Name: Scene regions probabilities rendezvous
+    Name: Textured robots and search scene
     Enabled: true
     Marker Topic: /multi_cooperate/scene
   - Class: rviz/MarkerArray
     Name: leader local paths
     Enabled: true
     Marker Topic: /leader/planning/markers
+    Namespaces: {coverage_times: false, total_time: false}
   - Class: rviz/MarkerArray
     Name: follower_1 local paths
     Enabled: true
     Marker Topic: /follower_1/planning/markers
+    Namespaces: {coverage_times: false, total_time: false}
   - Class: rviz/MarkerArray
     Name: follower_2 local paths
     Enabled: true
     Marker Topic: /follower_2/planning/markers
+    Namespaces: {coverage_times: false, total_time: false}
   - Class: rviz/Image
     Name: leader processed light detection
     Enabled: true
@@ -47,30 +52,50 @@ Visualization Manager:
     Enabled: true
     Topic: /leader/planning/actual
     Color: 255; 180; 50
-    Line Style: Lines
-    Line Width: 0.03
+    Line Style: Billboards
+    Line Width: 0.035
   - Class: rviz/Path
     Name: follower_1 actual trajectory
     Enabled: true
     Topic: /follower_1/planning/actual
     Color: 80; 190; 255
-    Line Style: Lines
-    Line Width: 0.03
+    Line Style: Billboards
+    Line Width: 0.035
   - Class: rviz/Path
     Name: follower_2 actual trajectory
     Enabled: true
     Topic: /follower_2/planning/actual
-    Color: 220; 100; 240
-    Line Style: Lines
-    Line Width: 0.03
+    Color: 199; 135; 245
+    Line Style: Billboards
+    Line Width: 0.035
+  Tools:
+  - Class: rviz/Interact
+  - Class: rviz/MoveCamera
+  - Class: rviz/Select
+  - Class: rviz/FocusCamera
   Views:
     Current:
-      Class: rviz/TopDownOrtho
-      Name: Top view
+      Class: rviz/Orbit
+      Name: 3D mission overview
+      Distance: 15
+      Invert Z Axis: true
+      Focal Point: {X: 0, Y: 0, Z: 2.0}
+      Pitch: 0.95
+      Yaw: 0.75
+    Saved:
+    - Class: rviz/Orbit
+      Name: Rendezvous close-up
+      Distance: 4.5
+      Invert Z Axis: true
+      Focal Point: {X: -4.0, Y: -2.5, Z: 2.0}
+      Pitch: 0.75
+      Yaw: 0.75
+    - Class: rviz/TopDownOrtho
+      Name: Planning top view
       Scale: 65
       X: 0
       Y: 0
       Angle: 0
 Window Geometry:
-  Width: 1400
-  Height: 900
+  Width: 1600
+  Height: 960

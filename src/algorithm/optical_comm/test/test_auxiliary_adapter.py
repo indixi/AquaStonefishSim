@@ -13,9 +13,10 @@ import numpy as np
 from optical_comm.auxiliary import AuxiliaryLights
 from optical_comm.codecs import make_codec
 from optical_comm.physical.link import Receiver, Timing
-from optical_comm.protocol.frame import FrameCodec
+from optical_comm.protocol.frame import FrameCodec,Frame,Kind
 from optical_comm.vision.hue import HueClassifier
 from optical_comm.vision.presence import ColorPresence
+from optical_comm.vision import make_classifier
 
 
 class AuxiliaryAdapterTest(unittest.TestCase):
@@ -64,6 +65,61 @@ class AuxiliaryAdapterTest(unittest.TestCase):
         sample = np.zeros((8, 8, 3), dtype=np.uint8)
         sample[2:4, 2:4] = {'BLUE': (200, 0, 0), 'GREEN': (0, 200, 0), 'OFF': (0, 0, 0)}[color]
         return NS(header=NS(stamp=NS(to_sec=lambda: stamp)), image=sample)
+
+    def configured_vision(self,node):
+        # Execute the real constructor's vision configuration with ROS params stubbed.
+        source=Path(__file__).resolve().parents[1]/'src/optical_comm/ros_bridge.py'
+        cls=next(n for n in ast.parse(source.read_text(encoding='utf-8')).body if isinstance(n,ast.ClassDef))
+        init=next(n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name=='__init__')
+        def assigns(n,name):
+            return isinstance(n,ast.Assign) and any(isinstance(t,ast.Attribute) and t.attr==name for t in n.targets)
+        begin=next(i for i,n in enumerate(init.body) if assigns(n,'vision_mode'))
+        end=next(i for i,n in enumerate(init.body) if assigns(n,'vision'))
+        params={'~vision_mode':'hue','~codec':'hue_1bit','~hue_vision':{'background_frames':1,'min_pixels':4}}
+        node.codec=make_codec('hue_1bit')
+        env=dict(self=node,rospy=NS(get_param=lambda key,default=None:params.get(key,default)),
+                 HueClassifier=HueClassifier,ColorPresence=ColorPresence,make_classifier=make_classifier)
+        exec(compile(ast.Module(body=init.body[begin:end+1],type_ignores=[]),'<vision-init>','exec'),env)
+
+    def test_scene_mode_does_not_turn_static_blue_background_into_signal(self):
+        node=self.node();self.configured_vision(node)
+        background=np.zeros((8,8,3),dtype=np.uint8);background[:3,:]=(80,0,0)
+        node.vision.classify(background)
+        self.assertEqual(node.vision.classify(background).symbol,'OFF')
+        lit=background.copy();lit[5:7,5:7]=(0,200,0)
+        self.assertEqual(node.vision.classify(lit).symbol,'GREEN')
+
+    def test_auxiliary_uses_same_background_and_only_one_classification(self):
+        node=self.node();background=np.zeros((8,8,3),dtype=np.uint8);background[:3,:]=(80,0,0)
+        node.vision.reset_background();node.vision.classify(background)
+        node.aux.accept(dict(mode='listen',key='round-1'),self.monotonic)
+        calls=[]
+        for classifier in (node.vision,node.aux_vision):
+            original=classifier.classify
+            classifier.classify=lambda img,original=original:(calls.append(1),original(img))[1]
+        msg=self.image(color='OFF');msg.image=background.copy();msg.image[5:7,5:7]=(0,200,0)
+        node._image(msg)
+        self.assertEqual(self.aux_messages[-1]['colors'],['GREEN'])
+        self.assertEqual(len(calls),1)
+
+    def test_full_task_sync_and_payload_survive_static_blue_background(self):
+        node=self.node();self.configured_vision(node)
+        background=np.zeros((8,8,3),dtype=np.uint8);background[:3,:]=(80,0,0)
+        node.vision.classify(background)
+        codec=make_codec('hue_1bit');frames=FrameCodec(8,8);timing=Timing()
+        rx=Receiver(codec,frames,timing);wanted=Frame(Kind.WRITE,2,'001101001101001101001101')
+        sequence=('OFF',)+(codec.sync_symbol,'OFF')*timing.preamble_pairs+codec.encode(frames.encode(wanted))+('OFF',)
+        received=[]
+        for i in range(360):
+            now=i/30.;slot=int((now-1)/timing.period) if now>=1 else -1
+            symbol=sequence[slot] if 0<=slot<len(sequence) else 'OFF'
+            image=background.copy()
+            if symbol!='OFF':image[5:7,5:7]=(200,0,0) if symbol=='BLUE' else (0,200,0)
+            observation=node.vision.classify(image)
+            frame=rx.observe(now,observation.symbol,observation.confidence)
+            if frame:received.append(frame)
+        self.assertEqual(received,[wanted])
+        self.assertEqual(rx.errors,0)
 
     def test_scene_readiness_requires_recent_accepted_camera_frame(self):
         node = self.node()
@@ -132,12 +188,11 @@ class AuxiliaryAdapterTest(unittest.TestCase):
     def test_disabled_data_gate_keeps_auxiliary_camera_evidence_available(self):
         node = self.node()
         node.receiver_enabled = False
-        node.vision.reset_background()
         node.aux.accept(dict(mode='listen', key='round-1'), self.monotonic)
         node._image(self.image())
         self.assertEqual(self.aux_messages[-1]['colors'], ['BLUE'])
         self.assertEqual(node._last_image_at, 10.)
-        self.assertFalse(node.vision.ready)
+        self.assertTrue(node.vision.ready)  # reuse the calibrated berth background, do not relearn lit beacons
         self.assertFalse(node.ready)
         self.assertEqual(len(node.rx.history), 0)
 

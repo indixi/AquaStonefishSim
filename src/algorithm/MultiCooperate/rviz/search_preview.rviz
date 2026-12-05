@@ -4,7 +4,7 @@ Panels:
 Visualization Manager:
   Class: ""
   Global Options:
-    Background Color: 24; 30; 42
+    Background Color: 16; 22; 32
     Fixed Frame: world_ned
     Frame Rate: 30
   Displays:
@@ -32,31 +32,32 @@ Visualization Manager:
       Name: leader actual trajectory
       Enabled: true
       Topic: /leader/planning/actual
-      Color: 26; 178; 255
+      Color: 255; 180; 50
       Line Style: Lines
       Line Width: 0.02
     - Class: rviz/Path
       Name: follower_1 actual trajectory
       Enabled: true
       Topic: /follower_1/planning/actual
-      Color: 255; 128; 26
+      Color: 80; 190; 255
       Line Style: Lines
       Line Width: 0.02
     - Class: rviz/Path
       Name: follower_2 actual trajectory
       Enabled: true
       Topic: /follower_2/planning/actual
-      Color: 153; 76; 255
+      Color: 199; 135; 245
       Line Style: Lines
       Line Width: 0.02
   Views:
     Current:
-      Class: rviz/TopDownOrtho
-      Name: Top view
-      Scale: 65
-      X: 0
-      Y: 0
-      Angle: 0
+      Class: rviz/Orbit
+      Name: 3D search scene
+      Distance: 15
+      Invert Z Axis: true
+      Focal Point: {X: 0, Y: 0, Z: 3.3}
+      Pitch: 0.95
+      Yaw: 0.75
 Window Geometry:
   Width: 1400
   Height: 900

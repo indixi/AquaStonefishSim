@@ -14,7 +14,6 @@ from .drivers.clock import MonotonicClock
 from .drivers.stonefish_led import LedDriver
 from .auxiliary import AuxiliaryLights
 from .vision.presence import ColorPresence
-from .vision.hue import HueClassifier
 
 class OpticalCommNode:
     def __init__(self):
@@ -68,10 +67,7 @@ class OpticalCommNode:
         hue_settings=rospy.get_param('~hue_vision',{})
         if self.scene_auxiliary:
             if self.vision_mode!='hue' or rospy.get_param('~codec')!='hue_1bit':raise ValueError('scene auxiliary requires hue_1bit vision')
-            hue_settings=dict(hue_settings,exclude_signal_colors_from_background=True)
-            self.aux_vision=HueClassifier(**dict(hue_settings,background_frames=1))
             self.presence=ColorPresence(**rospy.get_param('~presence',{}))
-            self._aux_shape=None
         self.vision=make_classifier(self.vision_mode,self.codec,
                                     vision=rospy.get_param("~vision",{}),
                                     hue_vision=hue_settings)
@@ -120,14 +116,12 @@ class OpticalCommNode:
                 self.aux.accept(value,self.clock.now(),not_before=self._next_tx_at)
             except (ValueError,KeyError,TypeError) as error:self.ros.logwarn_throttle(5,'Invalid auxiliary light request: %s',error)
 
-    def _aux_image(self,message,image,now):
-        import numpy as np
-        if self._aux_shape!=image.shape:
-            self.aux_vision.reset_background();self.aux_vision.classify(np.zeros_like(image));self._aux_shape=image.shape
-        observation=self.aux_vision.classify(image)
-        colors=self.presence.classify(self.aux_vision.pixel_counts)
-        self.aux_observations.publish(self.String(data=json.dumps(dict(colors=colors,image_stamp=message.header.stamp.to_sec(),counts=self.aux_vision.pixel_counts))))
-        return observation,colors
+    def _aux_image(self,message,observation):
+        # Share foreground pixels, not the dominant-symbol decision. Background
+        # surfaces must not become extra lamps in auxiliary mode.
+        colors=self.presence.classify(self.vision.pixel_counts)
+        self.aux_observations.publish(self.String(data=json.dumps(dict(colors=colors,image_stamp=message.header.stamp.to_sec(),counts=self.vision.pixel_counts))))
+        return colors
 
     def _receive_enabled(self,message):
         """Robot-local docking gate; moving images must not train the background."""
@@ -138,7 +132,10 @@ class OpticalCommNode:
             self.receiver_enabled=enabled
             self.rx.reset();self._last_symbol="UNKNOWN"
             if enabled:
-                self.vision.reset_background()
+                # This scene returns to the same fixed camera berth. Keep its
+                # calibrated all-lights-OFF reference instead of learning the
+                # other robots' already-lit arrival beacons as background.
+                if not (getattr(self,'scene_auxiliary',False) and self.vision.ready):self.vision.reset_background()
                 self._settle_until=max(self._settle_until,self.clock.now()+.5)
             else:
                 if self.tx.busy or self.protocol.state!='IDLE':
@@ -214,12 +211,10 @@ class OpticalCommNode:
                 self._camera_fps=self._image_count/elapsed
                 self._image_count=0;self._image_window_start=now
             auxiliary=getattr(self,'aux',None)
-            aux_observation=None
-            if auxiliary and auxiliary.monitoring(now) and not self.tx.busy and not auxiliary.pulse_active(now):
-                aux_observation,colors=self._aux_image(message,image,now)
-            if not getattr(self,"receiver_enabled",True):
-                self._publish_debug(message,image,now,'AUX '+','.join(colors) if aux_observation is not None else "RX_DISABLED",aux_observation,
-                                    self.aux_vision if aux_observation is not None else None)
+            monitor=auxiliary and auxiliary.monitoring(now)
+            receiving=getattr(self,"receiver_enabled",True)
+            if not receiving and not (monitor and self.vision.ready):
+                self._publish_debug(message,image,now,"RX_DISABLED")
                 return
             if now<self._settle_until or self.tx.busy or auxiliary and auxiliary.pulse_active(now):
                 self._publish_debug(message,image,now,"TX (RX paused)" if self.tx.busy else "SETTLING")
@@ -230,8 +225,11 @@ class OpticalCommNode:
             except ValueError as error:
                 self.ros.logwarn_throttle(5,"Optical image rejected: "+str(error));return
             label="BACKGROUND" if not self.vision.ready else observation.symbol+" -> "+("OFF" if observation.symbol=="UNKNOWN" else observation.symbol)
-            if aux_observation is not None:label+=' | AUX '+','.join(colors)
+            if monitor:
+                colors=self._aux_image(message,observation)
+                label+=' | AUX '+','.join(colors)
             self._publish_debug(message,image,now,label,observation)
+            if not receiving:return
             if now-self._last_observation>=.2:
                 self.observations.publish(self.String(data=json.dumps(asdict(observation))))
                 self._last_observation=now
