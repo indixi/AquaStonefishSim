@@ -16,7 +16,7 @@ class PipelineAdapterTest(unittest.TestCase):
         tree=ast.parse((Path(__file__).resolve().parents[1]/'scripts/pipeline_node.py').read_text(encoding='utf-8-sig'))
         cls=next(n for n in tree.body if isinstance(n,ast.ClassDef))
         class Request(NS):ACCEPT_WRITE=4;ACCEPT_SILENT=6;PROVIDE=3
-        env={'rospy':NS(loginfo=lambda *a:None,logwarn=lambda *a:None),'CommRequest':Request,
+        env={'rospy':NS(loginfo=lambda *a:None,logwarn=lambda *a:None,logdebug=lambda *a:None),'CommRequest':Request,
              'time':NS(monotonic=lambda:10.),'String':NS,'json':json}
         exec(compile(ast.Module(body=[cls],type_ignores=[]),'<pipeline-adapter>','exec'),env)
         node=env['PipelineNode'].__new__(env['PipelineNode'])

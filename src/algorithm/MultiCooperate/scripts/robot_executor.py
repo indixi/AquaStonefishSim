@@ -82,6 +82,7 @@ class ExecutorNode:
                     decision=self.pending;self.pending=None;self.current_round=decision["round_id"]
                     self.executor=RouteExecutor(self.scene,self.name,decision,pose,self.config)
                     self.error=None;self.arrived=False
+                    self.motion_logged=False;self.return_logged=False
                     clear=Marker();clear.action=Marker.DELETEALL
                     self.markers.publish(MarkerArray(markers=[clear]))
                     self.markers.publish(plan_markers(self.executor.plan,self.scene["depth"],PALETTE[self.names.index(self.name)%4]))
@@ -103,6 +104,12 @@ class ExecutorNode:
                 result=self.executor.update(pose,velocity,neighbors,dt)
                 self.arrived=result["arrived"]
                 self.publish_velocity(result["velocity"],pose,now)
+                if not self.stopped and not self.arrived and not self.motion_logged and math.hypot(*velocity)>.03:
+                    rospy.loginfo('[开始移动] 第%d轮，%s 里程计已检测到平面移动',self.current_round,self.name)
+                    self.motion_logged=True
+                if self.arrived and not self.return_logged:
+                    rospy.loginfo('[返回汇合点] 第%d轮，%s 已完成路径并到位；本机结果：%s',self.current_round,self.name,'找到目标' if self.found else '未找到目标')
+                    self.return_logged=True
                 if t-self.last_status>.2:
                     payload=dict(round_id=self.current_round,phase=result["phase"],arrived=result["arrived"])
                     if result["arrived"]:payload["found"]=self.found

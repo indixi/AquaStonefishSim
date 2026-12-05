@@ -191,7 +191,7 @@ class Brics6Allocator:
                           for i in range(6)]
                 out = [self.force_to_pwm(force, i)
                        for i, force in enumerate(forces)]
-                rospy.loginfo_throttle(1.0, "Wrench: Fx=%.2f Fy=%.2f Nz=%.2f -> Forces(N): T1=%.3f T2=%.3f T3=%.3f T4=%.3f -> PWM: [%.3f, %.3f, %.3f, %.3f]",
+                rospy.logdebug_throttle(1.0, "Wrench: Fx=%.2f Fy=%.2f Nz=%.2f -> Forces(N): T1=%.3f T2=%.3f T3=%.3f T4=%.3f -> PWM: [%.3f, %.3f, %.3f, %.3f]",
                                        w.force.x, w.force.y, w.torque.z,
                                        forces[0], forces[1], forces[2], forces[3],
                                        out[0], out[1], out[2], out[3])

@@ -57,7 +57,7 @@ class PipelineNode:
         plan=plan_robot(self.scene,self.name,decision)
         (self.output/('round_%d_plan.json'%decision['round_id'])).write_text(json.dumps(plan,indent=2),encoding='utf-8')
         self.markers.publish(plan_markers(plan,self.scene['depth'],PALETTE[(self.identity-1)%len(PALETTE)]))
-        rospy.loginfo('%s prepared round %d; waiting for optical START',self.name,decision['round_id'])
+        rospy.logdebug('%s prepared round %d; waiting for optical START',self.name,decision['round_id'])
 
     def on_odometry(self,msg,name):
         with self.lock:self.odom[name]=msg
@@ -97,7 +97,17 @@ class PipelineNode:
             now=time.monotonic()
             try:
                 if self.leader:
+                    pending=self.leader.pending
+                    task_ack=(self.leader.phase=='distributing' and pending is not None and
+                              msg.kind=='WRITE_CONFIRMED' and msg.request_id==pending['request_id'] and msg.peer_id==pending['peer_id'])
+                    previous_results=dict(self.leader.results)
+                    report_round=self.leader.round_id
                     self.leader.on_event(msg.kind,msg.request_id,msg.peer_id,msg.bits,msg.detail,now)
+                    if task_ack:
+                        rospy.loginfo('[任务通信成功] 第%d轮，follower_%d 已确认收到任务',self.leader.round_id,msg.peer_id-1)
+                    for name,found in self.leader.results.items():
+                        if name not in previous_results:
+                            rospy.loginfo('[收到搜索汇报] 第%d轮，%s：%s',report_round,name,'找到目标' if found else '未找到目标')
                 elif msg.peer_id==1:
                     if msg.kind=='DATA_RECEIVED':
                         previous=self.endpoint.round_id
@@ -114,7 +124,7 @@ class PipelineNode:
                     elif msg.kind=='DATA_REQUEST':
                         fresh=self.execution_fresh(now) and self.docked_geometry([self.name])
                         self.send_local(CommRequest.PROVIDE,msg.request_id,self.endpoint.result_bits(fresh))
-                        rospy.loginfo('%s replying round=%d ready=%s found=%s',self.name,self.endpoint.round_id,
+                        rospy.logdebug('%s replying round=%d ready=%s found=%s',self.name,self.endpoint.round_id,
                                       self.endpoint.phase=='docked' and fresh,self.endpoint.found if fresh and self.endpoint.phase=='docked' else False)
                 self.flush_actions()
             except (ValueError,KeyError,TypeError,OSError) as error:
@@ -125,7 +135,7 @@ class PipelineNode:
         for action in self.endpoint.drain_actions():
             if action['kind']=='execute':
                 self.decisions.publish(String(data=json.dumps(action['decision'])))
-                rospy.loginfo('%s START round %d: local exploration and return',self.name,action['decision']['round_id'])
+                rospy.loginfo('[出发指令已交付] 第%d轮，%s 开始本机路径执行',action['decision']['round_id'],self.name)
             else:self.stops.publish(String(data='failed' if action['failed'] else 'complete'))
 
     def docked_geometry(self,names):
@@ -181,19 +191,27 @@ class PipelineNode:
                     operation={'WRITE':CommRequest.WRITE,'READ':CommRequest.READ,'SEND':CommRequest.SEND}[request['operation']]
                     self.requests.publish(CommRequest(operation=operation,peer_id=request['peer_id'],bits=request['bits'],request_id=request['request_id']))
                     self.current_request=request['request_id'];self.request_deadline=now+self.optical.get('operation_wait_bound',120.)+5.
-                    rospy.loginfo('leader round %d %s peer=%d payload=%d bits',self.leader.round_id,request['operation'],request['peer_id'],len(request['bits']))
+                    rospy.logdebug('leader round %d %s peer=%d payload=%d bits',self.leader.round_id,request['operation'],request['peer_id'],len(request['bits']))
             self.flush_actions()
             phase=self.leader.phase if self.leader else self.endpoint.phase
             if phase!=self.last_phase:
-                rospy.loginfo('%s pipeline phase=%s round=%d',self.name,phase,self.leader.round_id if self.leader else self.endpoint.round_id)
-                if phase=='failed':rospy.logerr('%s pipeline failed: %s',self.name,self.leader.error if self.leader else self.error)
-                elif phase=='complete' and self.leader:rospy.loginfo('Pipeline complete: found=%s results=%s',self.leader.found,json.dumps(self.leader.history))
+                rospy.logdebug('%s pipeline phase=%s round=%d',self.name,phase,self.leader.round_id if self.leader else self.endpoint.round_id)
+                if self.leader and phase=='distributing':
+                    rospy.loginfo('[开始任务下发] 第%d轮，依次向两台 follower 发送任务',self.leader.round_id)
+                if self.leader and phase=='starting':
+                    rospy.loginfo('[任务通信全部成功] 第%d轮，两台 follower 的 ACK 已收齐，开始发送 START',self.leader.round_id)
+                elif self.leader and phase=='exploring':
+                    rospy.loginfo('[START发送完成] 第%d轮，两台 follower 的 START 已发出（无ACK），等待搜索和返回',self.leader.round_id)
+                if phase=='failed':rospy.logerr('[流程失败] %s：%s',self.name,self.leader.error if self.leader else self.error)
+                elif phase=='complete' and self.leader:rospy.loginfo('[流程完成] %s；各轮结果：%s','找到目标' if self.leader.found else '未找到目标',json.dumps(self.leader.history))
                 self.last_phase=phase
             if phase in ('complete','failed') and self.finished_at is None:self.finished_at=now
             if now-self.last_publish>=.5:
                 result=dict(robot=self.name,phase=phase,round_id=self.leader.round_id if self.leader else self.endpoint.round_id,
                             local_phase=self.endpoint.phase,local_found=self.endpoint.found,optical_ready=link_ready,
-                            receiver_enabled=receiving,execution_fresh=fresh,error=self.leader.error if self.leader else self.error,
+                            receiver_enabled=receiving,execution_fresh=fresh,
+                            execution_phase=self.execution.get('phase'),execution_round_id=self.execution.get('round_id'),
+                            error=self.leader.error if self.leader else self.error,
                             elapsed_seconds=(self.finished_at or now)-self.created)
                 if self.leader:result.update(found=self.leader.found,round_results=self.leader.results,history=self.leader.history,
                                              pending=None if not self.leader.pending else {k:v for k,v in self.leader.pending.items() if k!='bits'})

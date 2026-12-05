@@ -11,15 +11,17 @@ PACKAGE=Path(__file__).resolve().parents[1]
 
 class WiringTests(unittest.TestCase):
     def completed_node(self, arrived_before_stop=True, stop_reason="complete"):
-        tree=ast.parse((PACKAGE/"scripts/robot_executor.py").read_text())
+        tree=ast.parse((PACKAGE/"scripts/robot_executor.py").read_text(encoding="utf-8"))
         cls=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=="ExecutorNode")
         stamp=NS(to_sec=lambda:1.0)
         now=[1.1]
-        ros=NS(Time=NS(now=lambda:NS(to_sec=lambda:now[0])),logerr_throttle=lambda *a:None)
-        env={"rospy":ros,"state":lambda msg:([0.,0.,2.,0.],[0.,0.])}
+        logs=[]
+        ros=NS(Time=NS(now=lambda:NS(to_sec=lambda:now[0])),logerr_throttle=lambda *a:None,loginfo=lambda *a:logs.append(a))
+        env={"rospy":ros,"math":math,"state":lambda msg:([0.,0.,2.,0.],[.1,0.])}
         exec(compile(ast.Module(body=[cls],type_ignores=[]),"<executor-test>","exec"),env)
         node=env["ExecutorNode"].__new__(env["ExecutorNode"])
         node.lock=threading.RLock();node.arrived=arrived_before_stop;node.stopped=False;node.terminal_hold=False
+        node.motion_logged=False;node.return_logged=False;node.found=False;node.logs=logs
         node.stop(NS(data=stop_reason));node.current_round=1;node.pending=None;node.error=None
         node.name="a";node.names=["a"];node.odom={"a":NS(header=NS(stamp=stamp))}
         node.last_time=1.05;node.last_status=1.1
@@ -50,6 +52,16 @@ class WiringTests(unittest.TestCase):
         node.tick(None)
         self.assertEqual(calls, [])
         self.assertEqual(commands, [[0,0,0,0]])
+
+    def test_motion_and_return_logs_are_once_per_round(self):
+        node,now,_,_=self.completed_node()
+        node.stopped=False
+        node.tick(None)
+        now[0]=1.15;node.tick(None)
+        now[0]=1.2;node.tick(None)
+        self.assertEqual(len(node.logs),2)
+        self.assertIn('[开始移动]',node.logs[0][0])
+        self.assertIn('[返回汇合点]',node.logs[1][0])
 
     def test_launch_resources_and_isolation(self):
         root=ET.parse(PACKAGE/"launch/mission.launch").getroot()
