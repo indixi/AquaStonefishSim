@@ -81,6 +81,9 @@ class Receiver:
         self.errors=0;self.last_error="";self.last_error_detail={}
         self.sync_candidates_seen=0;self.sync_rejections=0;self.frames_received=0
         self._ack_peer=None
+        self._ack_first_blue=None
+        self.ack_off_edges=0;self.ack_header_edges=0;self.ack_edge_rejections=0
+        self.ack_last_method='';self.ack_last_rejection=''
         self.reset()
 
     def set_ack_context(self,peer_id):
@@ -97,7 +100,19 @@ class Receiver:
                 raise ValueError("ACK peer address outside 2-bit range")
         if peer_id!=self._ack_peer:
             self._ack_peer=peer_id
+            self._ack_first_blue=None if peer_id is None else ('11'+format(peer_id,'02b')+'0').index('0')
             self.reset()
+
+    @property
+    def ack_sync_status(self):
+        return dict(peer=self._ack_peer,off_edges=self.ack_off_edges,header_edges=self.ack_header_edges,
+                    rejected_edges=self.ack_edge_rejections,last_method=self.ack_last_method,
+                    last_rejection=self.ack_last_rejection)
+
+    @property
+    def phase(self):
+        if self._ack_peer is not None:return 'RECEIVING_ACK' if self.body_start is not None else 'WAIT_ACK_EDGE'
+        return 'RECEIVING_FRAME' if self.body_start is not None else 'SEARCHING_SYNC'
 
     def reset(self):
         self.history=deque();self.candidates=[]
@@ -139,16 +154,35 @@ class Receiver:
                     reason='insufficient_valid_samples' if valid<self.timing.min_samples else 'no_symbol_majority')
 
     def _ack_edge(self,now,symbol,confidence):
-        """Anchor the first GREEN bit on a fresh, qualified OFF-to-GREEN edge."""
+        """Prefer OFF->GREEN; recover a hidden guard using the known ACK header.
+
+        In WAIT_ACK only, the first GREEN->BLUE transition has a known index
+        in type=11/address/length=0. Retrospectively verify every preceding
+        header symbol, then let normal voting/address/length/CRC validation
+        decode the whole frame. A solid color alone can never confirm an ACK.
+        """
         if confidence<self.timing.confidence:return
         period=self.timing.period
-        if (symbol=='GREEN' and self._last_symbol==OFF
-                and now-self._last_time<=2*self.timing.edge_margin*period):
+        fresh=self._last_time is not None and now-self._last_time<=2*self.timing.edge_margin*period
+        if symbol=='GREEN' and self._last_symbol==OFF:
+            self.ack_off_edges+=1
             anchor=(now+self._last_time)*.5
             start=anchor-(self.timing.guard_symbols-self.timing.edge_margin)*period
             end=anchor-self.timing.edge_margin*period
-            if self._vote(start,end,(OFF,))==OFF:
-                self.body_start=anchor
+            if fresh and self._vote(start,end,(OFF,))==OFF:
+                self.body_start=anchor;self.ack_last_method='off_transition';self.ack_last_rejection=''
+            else:
+                self.ack_edge_rejections+=1;self.ack_last_rejection='OFF guard missing or edge stale'
+        elif symbol=='BLUE' and self._last_symbol=='GREEN':
+            self.ack_header_edges+=1
+            anchor=(now+self._last_time)*.5-self._ack_first_blue*period
+            reliable=fresh and all(self._vote(anchor+(i+self.timing.edge_margin)*period,
+                                             anchor+(i+1-self.timing.edge_margin)*period,
+                                             self.codec.data_symbols)=='GREEN' for i in range(self._ack_first_blue))
+            if reliable:
+                self.body_start=anchor;self.ack_last_method='header_transition';self.ack_last_rejection=''
+            else:
+                self.ack_edge_rejections+=1;self.ack_last_rejection='ACK header history missing or edge stale'
         self._last_symbol=symbol;self._last_time=now
 
     def observe(self,now,symbol,confidence=1.0):
@@ -167,7 +201,7 @@ class Receiver:
             # search is deliberately disabled throughout this protocol wait.
             self._ack_edge(now,symbol,confidence)
             if self.body_start is None:
-                cutoff=now-(self.timing.guard_symbols+2)*period
+                cutoff=now-max(self.timing.guard_symbols+2,self._ack_first_blue+2)*period
                 while self.history and self.history[0][0]<cutoff:self.history.popleft()
                 return None
         if self.body_start is None:

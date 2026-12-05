@@ -160,6 +160,12 @@ class OpticalCommNode:
         msg.request_id=request_id;msg.bits=bits;msg.detail=detail
         self.events.publish(msg)
 
+    def _sync_ack_context(self):
+        if not getattr(self,'ack_without_preamble',False):return
+        pending=self.protocol.pending
+        peer=pending.frame.address if pending and pending.frame.kind.name=='WRITE' and pending.deadline is not None else None
+        self.rx.set_ack_context(peer)
+
     def _flush(self):
         for event in self.protocol.drain_events():
             if event.kind in ("RETRY","FAILED","TX_FAILED"):
@@ -234,10 +240,7 @@ class OpticalCommNode:
                 self.observations.publish(self.String(data=json.dumps(asdict(observation))))
                 self._last_observation=now
             if not self.ready:return
-            if getattr(self,'ack_without_preamble',False):
-                pending=self.protocol.pending
-                peer=pending.frame.address if pending and pending.frame.kind.name=='WRITE' and pending.deadline is not None else None
-                self.rx.set_ack_context(peer)
+            self._sync_ack_context()
             previous_errors=self.rx.errors
             if auxiliary and auxiliary.command['mode']=='beacon':return  # data begins only after scene sync silences beacons
             frame=self.rx.observe(now,observation.symbol,observation.confidence)
@@ -303,6 +306,7 @@ class OpticalCommNode:
             else:
                 self.led.set_symbol(aux_symbol)
             self._flush()
+            self._sync_ack_context()
             if now-self._last_status>=1:
                 state={"ready":ready,"role":self.role,"node_id":self.node_id,"vehicle":self.vehicle,
                        "scene_auxiliary":self.scene_auxiliary,"ack_without_preamble":self.ack_without_preamble,
@@ -311,7 +315,7 @@ class OpticalCommNode:
                        "state":self.protocol.state,"peer_id":self.protocol.peer_id,
                        "tx_busy":self.tx.busy,"vision_ready":self.vision.ready,
                        "appearance_supported":self.led.capabilities,"rx_errors":self.rx.errors,
-                       "rx_phase":"RECEIVING_FRAME" if self.rx.body_start is not None else "SEARCHING_SYNC",
+                       "rx_phase":self.rx.phase,"ack_sync":self.rx.ack_sync_status,
                        "rx_pending_sync":len(self.rx.candidates),"rx_last_error":self.rx.last_error,
                        "rx_last_error_detail":self.rx.last_error_detail,
                        "sync_candidates_seen":self.rx.sync_candidates_seen,"sync_rejections":self.rx.sync_rejections,

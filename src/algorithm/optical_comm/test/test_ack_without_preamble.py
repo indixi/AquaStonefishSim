@@ -1,4 +1,4 @@
-"""Optional ACK waveform recovery uses observed OFF/green edges, not app delays."""
+"""Optional ACK recovery uses observed guard/header edges, not app delays."""
 from bisect import bisect_right
 import math
 import unittest
@@ -97,7 +97,7 @@ class AckWithoutPreambleTest(unittest.TestCase):
     def test_wrong_peer_rejected_then_expected_peer_recovers(self):
         rx = self.receiver()
         self.assertEqual(self.stream(rx, Frame(Kind.ACK, 1)), [])
-        self.assertIn('address', rx.last_error)
+        self.assertGreater(rx.errors,0)  # later header recovery attempts may replace the last diagnostic
         self.assertEqual(self.stream(rx, Frame(Kind.ACK, 2), start=10.), [Frame(Kind.ACK, 2)])
 
     def test_unreliable_ack_window_retains_diagnostics_and_recovers(self):
@@ -119,11 +119,49 @@ class AckWithoutPreambleTest(unittest.TestCase):
                     self.assertEqual(self.stream(self.receiver(), target,
                         phase=phase_index / 360.), [target])
 
-    def test_green_without_off_guard_never_arms(self):
-        rx = self.receiver()
-        self.assertEqual(self.stream(rx, Frame(Kind.ACK, 2),
-            mutate=lambda now, symbol: 'BLUE' if now < .2 else symbol), [])
-        self.assertEqual(rx.frames_received, 0)
+    def test_green_idle_does_not_hide_complete_ack_header(self):
+        for peer in (2,3):
+            for phase in (0.,.009,.021):
+                with self.subTest(peer=peer,phase=phase):
+                    rx=self.receiver(peer);target=Frame(Kind.ACK,peer)
+                    self.assertEqual(self.stream(rx,target,phase=phase,
+                        mutate=lambda now,symbol:'GREEN' if symbol=='OFF' else symbol),[target])
+                    self.assertEqual(rx.ack_sync_status['last_method'],'header_transition')
+
+    def test_non_off_idle_still_requires_a_complete_valid_ack(self):
+        for idle in ('BLUE','GREEN'):
+            rx=self.receiver();target=Frame(Kind.ACK,2)
+            self.assertEqual(self.stream(rx,target,mutate=lambda now,s:idle if s=='OFF' else s),[target])
+            rx=self.receiver()
+            self.assertEqual(self.stream(rx,target,mutate=lambda now,s:idle),[])
+
+    def test_green_idle_does_not_bypass_crc_or_peer_validation(self):
+        for expected in (2,3):
+            for sender in (0,1,2,3):
+                if sender==expected:continue
+                for phase in (0.,.017):
+                    with self.subTest(expected=expected,sender=sender,phase=phase):
+                        rx=self.receiver(expected)
+                        self.assertEqual(self.stream(rx,Frame(Kind.ACK,sender),phase=phase,
+                            mutate=lambda now,s:'GREEN' if s=='OFF' else s),[])
+        rx=self.receiver(2)
+        def corrupt(now,s):
+            if 4.0<=now<4.2:return 'GREEN' if s=='BLUE' else 'BLUE'
+            return 'GREEN' if s=='OFF' else s
+        self.assertEqual(self.stream(rx,Frame(Kind.ACK,2),mutate=corrupt),[])
+        self.assertGreater(rx.errors,0)
+
+    def test_ack_edge_diagnostics_distinguish_silent_search_from_decode(self):
+        rx=self.receiver()
+        for i in range(30):rx.observe(i/30.,'GREEN')
+        self.assertEqual(rx.ack_sync_status['peer'],2)
+        self.assertEqual(rx.ack_sync_status['off_edges'],0)
+        self.assertEqual(rx.ack_sync_status['header_edges'],0)
+        rx.observe(1.,'BLUE')
+        self.assertEqual(rx.ack_sync_status['header_edges'],1)
+        rx.set_ack_context(None)
+        self.assertEqual(rx.phase,'SEARCHING_SYNC')
+        self.assertIsNone(rx.ack_sync_status['peer'])
 
     def test_single_off_sample_and_stale_off_edge_do_not_qualify(self):
         for observations in (((0., 'OFF'), (.01, 'GREEN')),
