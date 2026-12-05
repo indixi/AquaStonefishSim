@@ -14,7 +14,8 @@ from optical_comm.msg import CommRequest,CommEvent
 from multi_cooperate.interfaces import load_scene,plan_robot
 from multi_cooperate.task_encoding.catalog import validate_catalog
 from multi_cooperate.task_encoding.codec import TaskCodec
-from multi_cooperate.communication.pipeline import PipelineEndpoint,LeaderPipeline
+from multi_cooperate.communication.pipeline import PipelineEndpoint,LeaderPipeline,encode_start
+from multi_cooperate.scenario_helpers.signals import ScenarioSignals
 from multi_cooperate.visualization.markers import plan_markers,PALETTE
 
 
@@ -25,6 +26,11 @@ class PipelineNode:
         catalog=json.loads(Path(rospy.get_param('~catalog_file')).read_text(encoding='utf-8'))
         validate_catalog(catalog,self.scene)
         self.codec=TaskCodec(catalog,self.scene,self.name);self.identity=catalog['addresses'][self.name]
+        self.signals=None
+        if rospy.get_param('~scene_auxiliary',False):
+            self.signals=ScenarioSignals(self.identity,rospy.get_param('~signals',{}))
+        self.last_aux_stamp=None
+        self.aux_requests=rospy.Publisher('optical_comm/auxiliary/request',String,queue_size=1)
         self.output=Path(rospy.get_param('~output_dir'))/self.name;self.output.mkdir(parents=True,exist_ok=True)
         self.requests=rospy.Publisher('optical_comm/request',CommRequest,queue_size=20)
         self.gate=rospy.Publisher('optical_comm/receive_enabled',Bool,queue_size=1,latch=True)
@@ -39,7 +45,7 @@ class PipelineNode:
             raise ValueError('timeouts must be finite and positive')
         if self.identity==1:
             mission=yaml.safe_load(Path(rospy.get_param('~mission_file')).read_text(encoding='utf-8'))
-            self.leader=LeaderPipeline(self.scene,mission,self.codec,self.endpoint,self.timeout)
+            self.leader=LeaderPipeline(self.scene,mission,self.codec,self.endpoint,self.timeout,auxiliary_start=self.signals is not None)
         self.execution={};self.execution_at=None;self.optical={};self.optical_at=None
         self.odom={};self.created=time.monotonic();self.last_task_at=None
         self.all_docked_since=None;self.last_publish=0.;self.last_phase=None;self.last_gate=None
@@ -48,6 +54,7 @@ class PipelineNode:
         self.subs=[rospy.Subscriber('mission/status',String,self.on_execution,queue_size=1),
                    rospy.Subscriber('optical_comm/state',String,self.on_optical,queue_size=1),
                    rospy.Subscriber('optical_comm/event',CommEvent,self.on_event,queue_size=50)]
+        if self.signals:self.subs.append(rospy.Subscriber('optical_comm/auxiliary/observation',String,self.on_auxiliary,queue_size=1))
         names=[r['name'] for r in self.scene['robots']] if self.leader else [self.name]
         self.subs.extend(rospy.Subscriber('/'+n+'/odometry',Odometry,self.on_odometry,callback_args=n,queue_size=1) for n in names)
         self.gate.publish(Bool(data=False));self.last_gate=False
@@ -81,12 +88,41 @@ class PipelineNode:
                         value.get('frame_format')!='whole_task' or not value.get('ack_after_accept') or
                         not value.get('controlled_receiver')):
                     raise ValueError('pipeline requires own controlled whole_task optical endpoint')
+                if self.signals and (not value.get('scene_auxiliary') or not value.get('ack_without_preamble')):
+                    raise ValueError('scene helper requires matching auxiliary and ACK settings on every robot')
                 bound=value.get('operation_wait_bound')
                 if type(bound) not in (int,float) or not math.isfinite(bound) or bound<=0:raise ValueError('invalid optical wait bound')
                 self.optical=value;self.optical_at=time.monotonic()
             except (ValueError,KeyError,TypeError) as error:self.fail(str(error))
 
     def execution_fresh(self,now):return self.execution_at is not None and now-self.execution_at<.6
+
+    def on_auxiliary(self,msg):
+        with self.lock:
+            try:
+                value=json.loads(msg.data);now=time.monotonic();stamp=value['image_stamp']
+                if not math.isfinite(stamp) or stamp<=0 or not -.02<=rospy.Time.now().to_sec()-stamp<=.25:return
+                if self.last_aux_stamp is not None and stamp<=self.last_aux_stamp:return
+                self.last_aux_stamp=stamp
+                self.signals.observe(value['colors'],now)
+                self.consume_signals(now)
+            except (ValueError,KeyError,TypeError) as error:
+                rospy.logwarn_throttle(5,'Invalid local auxiliary observation: %s',error)
+
+    def consume_signals(self,now):
+        for event in self.signals.drain_events():
+            if event=='START':
+                self.endpoint.receive(encode_start(self.endpoint.round_id))
+                rospy.loginfo('[识别到广播START] %s 第%d轮，立即出发并短亮身份灯',self.name,self.endpoint.round_id)
+            elif event=='START_CONFIRMED' and self.leader and self.leader.pending:
+                self.leader.on_event('START_OBSERVED',self.leader.pending['request_id'],0,now=now)
+                rospy.loginfo('[出发响应已识别] leader 已快速识别一蓝一绿，开始自身探索')
+            elif event=='START_TIMEOUT':self.fail('未在观察窗口内识别到两台出发响应；不自动重发START')
+            elif event=='RENDEZVOUS_TIMEOUT':self.fail('同步提示后到位灯未熄灭，停止发起数据通信')
+            elif event=='BEACONS_OFF':rospy.loginfo('[到位灯已熄灭] leader 开始结果请求通信')
+            elif event=='RENDEZVOUS_READY':rospy.loginfo('[光学汇合确认] leader 已识别两台到位灯，准备请求搜索结果')
+            elif event=='SYNC_SEEN':rospy.loginfo('[识别到同步头] %s 熄灭到位灯，进入结果通信',self.name)
+        self.flush_actions()
 
     def send_local(self,operation,token,bits=''):
         self.requests.publish(CommRequest(operation=operation,peer_id=1,bits=bits,request_id=token))
@@ -171,6 +207,10 @@ class PipelineNode:
     def tick(self,event):
         with self.lock:
             now=time.monotonic();fresh=self.execution_fresh(now)
+            if self.signals:
+                self.signals.update(self.endpoint.round_id,self.endpoint.phase,
+                                    fresh and self.docked_geometry([self.name]),now)
+                self.signals.tick(now);self.consume_signals(now)
             stationary=fresh and (self.execution.get('ready') is True or self.execution.get('arrived') is True)
             # A received START has already changed endpoint.phase, but its
             # silent local acceptance must be consumed before disabling RX.
@@ -187,16 +227,25 @@ class PipelineNode:
                 if not geometry:self.all_docked_since=None
                 elif self.all_docked_since is None:self.all_docked_since=now
                 can_communicate=link_ready and self.all_docked_since is not None and now-self.all_docked_since>=2.
+                if self.signals and self.leader.phase in ('exploring','reporting','waiting_report'):
+                    can_communicate=link_ready and fresh and self.docked_geometry([self.name]) and self.signals.report_ready
                 self.leader.tick(now,can_communicate,fresh)
                 pending=self.leader.pending
                 if pending and pending['request_id']==self.current_request and self.request_deadline is not None and now>=self.request_deadline:
                     self.leader.fail('optical operation watchdog expired')
                 for request in self.leader.drain_requests():
+                    if request['operation']=='SIGNAL_START':
+                        self.signals.begin_start(now)
+                        self.current_request=None;self.request_deadline=None
+                        rospy.loginfo('[广播START] leader 灭→绿→灭；短窗口观察两台身份灯')
+                        continue
                     operation={'WRITE':CommRequest.WRITE,'READ':CommRequest.READ,'SEND':CommRequest.SEND}[request['operation']]
                     self.requests.publish(CommRequest(operation=operation,peer_id=request['peer_id'],bits=request['bits'],request_id=request['request_id']))
                     self.current_request=request['request_id'];self.request_deadline=now+self.optical.get('operation_wait_bound',120.)+5.
                     rospy.logdebug('leader round %d %s peer=%d payload=%d bits',self.leader.round_id,request['operation'],request['peer_id'],len(request['bits']))
             self.flush_actions()
+            if self.signals:
+                self.aux_requests.publish(String(data=json.dumps(self.signals.command(now))))
             phase=self.leader.phase if self.leader else self.endpoint.phase
             if phase!=self.last_phase:
                 rospy.logdebug('%s pipeline phase=%s round=%d',self.name,phase,self.leader.round_id if self.leader else self.endpoint.round_id)
@@ -205,7 +254,7 @@ class PipelineNode:
                 if self.leader and phase=='starting':
                     rospy.loginfo('[任务通信全部成功] 第%d轮，两台 follower 的 ACK 已收齐，开始发送 START',self.leader.round_id)
                 elif self.leader and phase=='exploring':
-                    rospy.loginfo('[START发送完成] 第%d轮，两台 follower 的 START 已发出（无ACK），等待搜索和返回',self.leader.round_id)
+                    rospy.loginfo('[开始本轮探索] 第%d轮，等待三台搜索和返回',self.leader.round_id)
                 if phase=='failed':rospy.logerr('[流程失败] %s：%s',self.name,self.leader.error if self.leader else self.error)
                 elif phase=='complete' and self.leader:rospy.loginfo('[流程完成] %s；各轮结果：%s','找到目标' if self.leader.found else '未找到目标',json.dumps(self.leader.history))
                 self.last_phase=phase
@@ -217,6 +266,8 @@ class PipelineNode:
                             execution_phase=self.execution.get('phase'),execution_round_id=self.execution.get('round_id'),
                             error=self.leader.error if self.leader else self.error,
                             elapsed_seconds=(self.finished_at or now)-self.created)
+                if self.signals:result.update(scene_auxiliary=True,auxiliary_mode=self.signals.command(now)['mode'],
+                                              start_responses_seen=self.signals.start_confirmed,rendezvous_lights_seen=self.signals.rendezvous_ready)
                 if self.leader:result.update(found=self.leader.found,round_results=self.leader.results,history=self.leader.history,
                                              pending=None if not self.leader.pending else {k:v for k,v in self.leader.pending.items() if k!='bits'})
                 self.status.publish(String(data=json.dumps(result)))

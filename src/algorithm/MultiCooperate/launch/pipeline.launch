@@ -3,6 +3,8 @@
   <arg name="config_dir" default="$(find multi_cooperate)/config/communication"/>
   <arg name="mission_file" default="$(find multi_cooperate)/config/mission.yaml"/>
   <arg name="execution_file" default="$(find multi_cooperate)/config/execution.yaml"/>
+  <arg name="scene_auxiliary" default="true"/>
+  <arg name="auxiliary_config" default="$(find multi_cooperate)/config/communication/scenario_helpers.yaml"/>
   <arg name="trial_seed" default="100"/><arg name="trial_id" default="1"/>
   <arg name="startup_timeout" default="120.0"/><arg name="round_timeout" default="900.0"/>
   <arg name="codec" default="hue_1bit"/><arg name="camera_exposure_ev" default="-2.0"/>
@@ -21,6 +23,7 @@
   </include>
   <include file="$(find multi_cooperate)/launch/pipeline_robot.launch">
     <arg name="robot" value="leader"/><arg name="node_id" value="1"/><arg name="role" value="leader"/>
+    <arg name="scene_auxiliary" value="$(arg scene_auxiliary)"/><arg name="auxiliary_config" value="$(arg auxiliary_config)"/>
     <arg name="scene_file" value="$(arg scene_file)"/><arg name="catalog_file" value="$(arg catalog_file)"/>
     <arg name="mission_file" value="$(arg mission_file)"/><arg name="execution_file" value="$(arg execution_file)"/>
     <arg name="output_dir" value="$(arg data_dir)/plans"/><arg name="codec" value="$(arg codec)"/>
@@ -29,6 +32,7 @@
   </include>
   <include file="$(find multi_cooperate)/launch/pipeline_robot.launch">
     <arg name="robot" value="follower_1"/><arg name="node_id" value="2"/><arg name="role" value="follower"/>
+    <arg name="scene_auxiliary" value="$(arg scene_auxiliary)"/><arg name="auxiliary_config" value="$(arg auxiliary_config)"/>
     <arg name="scene_file" value="$(arg scene_file)"/><arg name="catalog_file" value="$(arg catalog_file)"/>
     <arg name="mission_file" value="$(arg mission_file)"/><arg name="execution_file" value="$(arg execution_file)"/>
     <arg name="output_dir" value="$(arg data_dir)/plans"/><arg name="codec" value="$(arg codec)"/>
@@ -37,6 +41,7 @@
   </include>
   <include file="$(find multi_cooperate)/launch/pipeline_robot.launch">
     <arg name="robot" value="follower_2"/><arg name="node_id" value="3"/><arg name="role" value="follower"/>
+    <arg name="scene_auxiliary" value="$(arg scene_auxiliary)"/><arg name="auxiliary_config" value="$(arg auxiliary_config)"/>
     <arg name="scene_file" value="$(arg scene_file)"/><arg name="catalog_file" value="$(arg catalog_file)"/>
     <arg name="mission_file" value="$(arg mission_file)"/><arg name="execution_file" value="$(arg execution_file)"/>
     <arg name="output_dir" value="$(arg data_dir)/plans"/><arg name="codec" value="$(arg codec)"/>

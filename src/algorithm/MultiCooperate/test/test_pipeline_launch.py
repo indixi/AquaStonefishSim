@@ -37,6 +37,21 @@ class PipelineLaunchTests(unittest.TestCase):
         opts=arguments(optical)
         self.assertEqual(opts["vehicle_name"],"$(arg robot)")
         self.assertEqual(opts["frame_format"],"whole_task")
+
+    def test_scene_helper_and_short_ack_are_explicit_and_old_entry_stays_default(self):
+        self.assertEqual(self.root.find("arg[@name='scene_auxiliary']").get('default'),'true')
+        for include in self.root.findall("include[@file='$(find multi_cooperate)/launch/pipeline_robot.launch']"):
+            self.assertEqual(arguments(include)['scene_auxiliary'],'$(arg scene_auxiliary)')
+        optical=self.robot.find("include[@file='$(find optical_comm)/launch/robot_comm.launch']")
+        opts=arguments(optical)
+        self.assertEqual(opts['ack_without_preamble'],'$(arg scene_auxiliary)')
+        self.assertEqual(opts['auxiliary_config'],'$(arg auxiliary_config)')
+        default=ET.parse(OPTICAL/'launch/robot_comm.launch').getroot()
+        self.assertEqual(default.find("arg[@name='ack_without_preamble']").get('default'),'false')
+        self.assertEqual(default.find("arg[@name='scene_auxiliary']").get('default'),'false')
+        cfg=yaml.safe_load((PACKAGE/'config/communication/scenario_helpers.yaml').read_text(encoding='utf-8'))
+        self.assertEqual(cfg['signals']['stable_frames'],3)
+        self.assertEqual(cfg['presence']['dual_min_fraction'],.3)
         self.assertEqual(opts["controlled_receiver"],"true")
         optical_node=ET.parse(OPTICAL/"launch/robot_comm.launch").getroot().find("node")
         self.assertEqual(optical_node.get("ns"),"$(arg vehicle_name)")

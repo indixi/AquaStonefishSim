@@ -14,8 +14,8 @@ and CRC reduce erroneous delivery, but do not guarantee unique delimiters.
 from collections import Counter,deque
 from dataclasses import dataclass
 import math
-from optical_comm.codecs.base import OFF,UNKNOWN
-from optical_comm.protocol.frame import FrameError
+from optical_comm.codecs.base import OFF,UNKNOWN,Hue1BitCodec
+from optical_comm.protocol.frame import FrameError,Kind,MAX_ADDRESS
 
 @dataclass(frozen=True)
 class Timing:
@@ -37,18 +37,25 @@ class Timing:
             raise ValueError("invalid sampling window")
 
 class Transmitter:
-    def __init__(self,codec,frames,timing):
+    def __init__(self,codec,frames,timing,ack_without_preamble=False):
+        if ack_without_preamble and not isinstance(codec,Hue1BitCodec):
+            raise ValueError("ack_without_preamble requires hue_1bit")
         self.codec,self.frames,self.timing=codec,frames,timing
+        self.ack_without_preamble=ack_without_preamble
         self.busy=False;self._frame=None;self._last_time=None
+
+    def _preamble(self,frame):
+        if self.ack_without_preamble and frame.kind==Kind.ACK:return ()
+        return (self.codec.sync_symbol,OFF)*self.timing.preamble_pairs
 
     def duration(self,frame):
         count=len(self.codec.encode(self.frames.encode(frame)))
-        return (2*self.timing.guard_symbols+2*self.timing.preamble_pairs+count)*self.timing.period
+        return (2*self.timing.guard_symbols+len(self._preamble(frame))+count)*self.timing.period
 
     def start(self,frame,now):
         if self.busy:raise ValueError("transmitter is busy")
         data=self.codec.encode(self.frames.encode(frame))
-        self._states=(OFF,)*self.timing.guard_symbols+(self.codec.sync_symbol,OFF)*self.timing.preamble_pairs+data+(OFF,)*self.timing.guard_symbols
+        self._states=(OFF,)*self.timing.guard_symbols+self._preamble(frame)+data+(OFF,)*self.timing.guard_symbols
         self._frame=frame;self._start=now;self._last_time=None;self.busy=True
 
     def step(self,now):
@@ -73,7 +80,24 @@ class Receiver:
         self.codec,self.frames,self.timing=codec,frames,timing
         self.errors=0;self.last_error="";self.last_error_detail={}
         self.sync_candidates_seen=0;self.sync_rejections=0;self.frames_received=0
+        self._ack_peer=None
         self.reset()
+
+    def set_ack_context(self,peer_id):
+        """Expect only an edge-synchronized ACK from this peer, or resume sync.
+
+        Call before observing images while a transmitted WRITE awaits ACK.
+        Repeated assignments preserve partial reception. Errors/reset retain
+        the context; the protocol owner must clear it when the wait ends.
+        """
+        if peer_id is not None:
+            if not isinstance(self.codec,Hue1BitCodec):
+                raise ValueError("preamble-free ACK context requires hue_1bit")
+            if type(peer_id) is not int or not 0<=peer_id<=MAX_ADDRESS:
+                raise ValueError("ACK peer address outside 2-bit range")
+        if peer_id!=self._ack_peer:
+            self._ack_peer=peer_id
+            self.reset()
 
     def reset(self):
         self.history=deque();self.candidates=[]
@@ -114,6 +138,19 @@ class Receiver:
                     max_sample_gap_ms=max((b[0]-a[0] for a,b in zip(samples,samples[1:])),default=0)*1000,
                     reason='insufficient_valid_samples' if valid<self.timing.min_samples else 'no_symbol_majority')
 
+    def _ack_edge(self,now,symbol,confidence):
+        """Anchor the first GREEN bit on a fresh, qualified OFF-to-GREEN edge."""
+        if confidence<self.timing.confidence:return
+        period=self.timing.period
+        if (symbol=='GREEN' and self._last_symbol==OFF
+                and now-self._last_time<=2*self.timing.edge_margin*period):
+            anchor=(now+self._last_time)*.5
+            start=anchor-(self.timing.guard_symbols-self.timing.edge_margin)*period
+            end=anchor-self.timing.edge_margin*period
+            if self._vote(start,end,(OFF,))==OFF:
+                self.body_start=anchor
+        self._last_symbol=symbol;self._last_time=now
+
     def observe(self,now,symbol,confidence=1.0):
         if not math.isfinite(now) or not math.isfinite(confidence):
             return None
@@ -125,6 +162,14 @@ class Receiver:
         self.history.append((now,symbol,confidence))
         period=self.timing.period
         preamble=2*self.timing.preamble_pairs
+        if self.body_start is None and self._ack_peer is not None:
+            # The ACK header starts 11 (GREEN, GREEN). Ordinary BLUE sync
+            # search is deliberately disabled throughout this protocol wait.
+            self._ack_edge(now,symbol,confidence)
+            if self.body_start is None:
+                cutoff=now-(self.timing.guard_symbols+2)*period
+                while self.history and self.history[0][0]<cutoff:self.history.popleft()
+                return None
         if self.body_start is None:
             if confidence>=self.timing.confidence:
                 if symbol==self.codec.sync_symbol and self._last_symbol is not None and self._last_symbol!=self.codec.sync_symbol:
@@ -155,11 +200,23 @@ class Receiver:
                 self._error("unreliable symbol window",self._window_diagnostics(start,end));return None
             self.bits+=self.codec.decode((picked,));self.index+=1
             try:
+                if self._ack_peer is not None:
+                    # Reject unrelated traffic promptly rather than trusting
+                    # its length and occupying the ACK receiver for its body.
+                    if len(self.bits)>=2 and self.bits[:2]!='11':
+                        raise FrameError("expected ACK in preamble-free context")
+                    if len(self.bits)>=4 and int(self.bits[2:4],2)!=self._ack_peer:
+                        raise FrameError("unexpected ACK address")
                 self.expected=self.frames.expected_bits(self.bits)
                 if self.expected is not None and len(self.bits)>=self.expected:
                     if any(c!="0" for c in self.bits[self.expected:]):
                         raise FrameError("nonzero symbol padding")
                     frame=self.frames.decode(self.bits[:self.expected])
+                    if self._ack_peer is not None:
+                        if frame.kind!=Kind.ACK:
+                            raise FrameError("expected ACK in preamble-free context")
+                        if frame.address!=self._ack_peer:
+                            raise FrameError("unexpected ACK address")
                     self.frames_received+=1
                     self.reset();return frame
             except ValueError as error:

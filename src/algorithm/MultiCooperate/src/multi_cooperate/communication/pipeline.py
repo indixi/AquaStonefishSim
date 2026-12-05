@@ -90,7 +90,7 @@ class PipelineEndpoint:
 
 
 class LeaderPipeline:
-    def __init__(self,scene,mission,codec,local,round_timeout=900.):
+    def __init__(self,scene,mission,codec,local,round_timeout=900.,auxiliary_start=False):
         validate_mission(scene,mission)
         if codec.robot_name!='leader':raise ValueError('only leader coordinates pipeline')
         self.codec=codec;self.local=local;self.rounds=deepcopy(mission['rounds']);self.round_index=0
@@ -98,6 +98,7 @@ class LeaderPipeline:
         self.phase='waiting_ready';self.error='';self.found=False;self.history=[];self.results={}
         self.requests=[];self.pending=None;self.session=None;self.sequence=0;self.peer_index=0
         self.next_poll=0.;self.round_started=None;self.round_timeout=round_timeout
+        self.auxiliary_start=auxiliary_start
 
     @property
     def round_id(self):return self.rounds[self.round_index]['id']
@@ -114,7 +115,8 @@ class LeaderPipeline:
         if self.session.state=='failed':self.fail(self.session.error)
         elif self.session.state=='complete':
             self.phase='starting';self.peer_index=0
-            self._emit('SEND',self.peers[0][0],encode_start(self.round_id))
+            if self.auxiliary_start:self._emit('SIGNAL_START',0)
+            else:self._emit('SEND',self.peers[0][0],encode_start(self.round_id))
 
     def _begin(self,now):
         row=self.rounds[self.round_index]
@@ -141,6 +143,8 @@ class LeaderPipeline:
         if self.phase=='distributing':
             self.session.on_event(kind,request_id,peer_id,bits,detail);self._collect_allocation();return
         if kind in ('FAILED','REJECTED'):self.fail(detail or kind);return
+        if self.auxiliary_start and self.phase=='starting' and kind=='START_OBSERVED':
+            self.pending=None;self.local.receive(encode_start(self.round_id));self.phase='exploring';return
         if (self.phase=='starting' and kind=='SEND_COMPLETED' or
                 self.phase=='finishing' and kind=='WRITE_CONFIRMED'):
             self.peer_index+=1

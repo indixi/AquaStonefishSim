@@ -15,7 +15,10 @@ HUE_CENTERS = {"BLUE": 240., "BLUE_CYAN": 200., "CYAN_GREEN": 160., "GREEN": 120
 class HueClassifier:
     def __init__(self, background_frames=8, min_pixels=8, minimum_change=15,
                  minimum_value=40, minimum_saturation=.35, dominance=.7,
-                 centers=None, max_deviation=15, ambiguity_margin=5):
+                 centers=None, max_deviation=15, ambiguity_margin=5,
+                 exclude_signal_colors_from_background=False):
+        if type(exclude_signal_colors_from_background) is not bool:
+            raise ValueError("signal background exclusion must be boolean")
         if type(background_frames) is not int or type(min_pixels) is not int:
             raise ValueError("image sample counts must be integers")
         if background_frames < 1 or min_pixels < 1:
@@ -46,6 +49,7 @@ class HueClassifier:
         self.dominance = dominance
         self.max_deviation = max_deviation
         self.ambiguity_margin = ambiguity_margin
+        self.exclude_signal_colors_from_background = exclude_signal_colors_from_background
         self.reset_background()
 
     @property
@@ -58,6 +62,22 @@ class HueClassifier:
         self.debug_image = None
         self.pixel_counts = {symbol:0 for symbol in self.centers}
 
+    def _match_hues(self, pixels, span):
+        """Return nearest configured colors and the shared hue acceptance mask."""
+        b, g, r = pixels[:, 0], pixels[:, 1], pixels[:, 2]
+        dominant_channel = pixels.argmax(axis=1)
+        hue = np.where(dominant_channel == 2, (g - b) / span,
+                       np.where(dominant_channel == 1, (b - r) / span + 2,
+                                (r - g) / span + 4)) * 60 % 360
+        centers = np.array(tuple(self.centers.values()))
+        distance = np.abs((hue[:, None] - centers + 180) % 360 - 180)
+        nearest = distance.argmin(axis=1)
+        ordered = np.sort(distance, axis=1)
+        accepted = ordered[:, 0] <= self.max_deviation
+        if len(self.centers) > 1:
+            accepted &= (ordered[:, 1] - ordered[:, 0]) > self.ambiguity_margin
+        return nearest, accepted
+
     def classify(self, bgr):
         array = np.asarray(bgr)
         if array.ndim != 3 or array.shape[2] != 3 or not array.shape[0] or not array.shape[1] or array.dtype != np.uint8:
@@ -67,7 +87,19 @@ class HueClassifier:
             self.reset_background()
         self.debug_image = np.zeros_like(array)
         self.pixel_counts = {symbol:0 for symbol in self.centers}
+        maximum = value.max(axis=2)
+        delta = maximum - value.min(axis=2)
+        saturation = delta / np.maximum(maximum, 1)
+        valid_light = ((maximum >= self.minimum_value)
+                       & (saturation >= self.minimum_saturation) & (delta > 0))
         if not self.ready:
+            if self.exclude_signal_colors_from_background and valid_light.any():
+                # Opt-in fixed dark scene: a steady beacon is signal, not ambient.
+                # Colored scene surfaces matching these gates are also excluded.
+                _, accepted = self._match_hues(value[valid_light], delta[valid_light])
+                signal_mask = np.zeros(valid_light.shape, dtype=bool)
+                signal_mask[valid_light] = accepted
+                value[signal_mask] = 0
             self._count += 1
             if self._background is None:
                 self._background = value.copy()
@@ -75,31 +107,15 @@ class HueClassifier:
                 self._background += (value - self._background) / self._count
             return Observation("OFF", 1) if self.ready else Observation("UNKNOWN", 0)
 
-        maximum = value.max(axis=2)
-        delta = maximum - value.min(axis=2)
-        saturation = delta / np.maximum(maximum, 1)
         changed = np.abs(value - self._background).max(axis=2)
-        candidate = ((changed >= self.minimum_change) & (maximum >= self.minimum_value)
-                     & (saturation >= self.minimum_saturation) & (delta > 0))
+        candidate = (changed >= self.minimum_change) & valid_light
         if not candidate.any():
             return Observation("OFF", 1)
 
         # Compute hue only on candidate pixels, independent of channel magnitude.
         pixels = value[candidate]
-        b, g, r = pixels[:, 0], pixels[:, 1], pixels[:, 2]
-        span = delta[candidate]
-        dominant_channel = pixels.argmax(axis=1)
-        hue = np.where(dominant_channel == 2, (g - b) / span,
-                       np.where(dominant_channel == 1, (b - r) / span + 2,
-                                (r - g) / span + 4)) * 60 % 360
         symbols = tuple(self.centers)
-        centers = np.array(tuple(self.centers.values()))
-        distance = np.abs((hue[:, None] - centers + 180) % 360 - 180)
-        nearest = distance.argmin(axis=1)
-        ordered = np.sort(distance, axis=1)
-        accepted = ordered[:, 0] <= self.max_deviation
-        if len(symbols) > 1:
-            accepted &= (ordered[:, 1] - ordered[:, 0]) > self.ambiguity_margin
+        nearest, accepted = self._match_hues(pixels, delta[candidate])
         counts = np.bincount(nearest[accepted], minlength=len(symbols))
         self.pixel_counts = dict(zip(symbols, map(int, counts)))
         # Gray: passes brightness/change gates but fails hue acceptance.

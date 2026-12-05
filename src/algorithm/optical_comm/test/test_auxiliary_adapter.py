@@ -1,0 +1,154 @@
+"""Exercise the ROS adapter with real classifiers, lamp policy and receiver."""
+import ast
+from dataclasses import asdict
+import json
+import math
+from pathlib import Path
+import threading
+from types import SimpleNamespace as NS
+import unittest
+
+import numpy as np
+
+from optical_comm.auxiliary import AuxiliaryLights
+from optical_comm.codecs import make_codec
+from optical_comm.physical.link import Receiver, Timing
+from optical_comm.protocol.frame import FrameCodec
+from optical_comm.vision.hue import HueClassifier
+from optical_comm.vision.presence import ColorPresence
+
+
+class AuxiliaryAdapterTest(unittest.TestCase):
+    def node(self, enabled=True):
+        path = Path(__file__).resolve().parents[1] / 'src/optical_comm/ros_bridge.py'
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        cls = next(item for item in tree.body if isinstance(item, ast.ClassDef))
+        env = dict(math=math, json=json, asdict=asdict)
+        exec(compile(ast.Module(body=[cls], type_ignores=[]), '<adapter>', 'exec'), env)
+        node = env['OpticalCommNode'].__new__(env['OpticalCommNode'])
+        self.monotonic = 10.
+        self.ros_time = 100.
+        self.aux_messages = []
+        node.lock = threading.RLock()
+        node.clock = NS(now=lambda: self.monotonic)
+        node.ros = NS(Time=NS(now=lambda: NS(to_sec=lambda: self.ros_time)),
+                      logwarn_throttle=lambda *args: None)
+        node.scene_auxiliary = enabled
+        node.receiver_enabled = True
+        node.expected_exposure_ev = node.applied_exposure_ev = None
+        node._last_image_at = node._last_camera_stamp = None
+        node._image_count = 0
+        node._image_window_start = self.monotonic
+        node._camera_fps = 0.
+        node._settle_until = 0.
+        node._last_observation = self.monotonic
+        node._last_symbol = 'UNKNOWN'
+        node.led = NS(ready=True)
+        node.tx = NS(busy=False)
+        node.vision = HueClassifier(background_frames=1, min_pixels=4)
+        node.vision.classify(np.zeros((8, 8, 3), dtype=np.uint8))
+        node.aux_vision = HueClassifier(background_frames=1, min_pixels=4)
+        node._aux_shape = None
+        node.presence = ColorPresence()
+        node.aux = AuxiliaryLights() if enabled else None
+        node.String = lambda **kwargs: NS(**kwargs)
+        node.aux_observations = NS(publish=lambda msg: self.aux_messages.append(json.loads(msg.data)))
+        node.observations = NS(publish=lambda msg: None)
+        node.rx = Receiver(make_codec('hue_1bit'), FrameCodec(), Timing())
+        node.cv = NS(imgmsg_to_cv2=lambda msg, **kwargs: msg.image)
+        node.CvBridgeError = RuntimeError
+        node._publish_debug = lambda *args: None
+        return node
+
+    def image(self, stamp=100., color='BLUE'):
+        sample = np.zeros((8, 8, 3), dtype=np.uint8)
+        sample[2:4, 2:4] = {'BLUE': (200, 0, 0), 'GREEN': (0, 200, 0), 'OFF': (0, 0, 0)}[color]
+        return NS(header=NS(stamp=NS(to_sec=lambda: stamp)), image=sample)
+
+    def test_scene_readiness_requires_recent_accepted_camera_frame(self):
+        node = self.node()
+        self.assertFalse(node.ready)
+        node._image(self.image())
+        self.assertTrue(node.ready)
+        self.monotonic = 10.49
+        self.assertTrue(node.ready)
+        self.monotonic = 10.5
+        self.assertFalse(node.ready)
+
+    def test_stale_duplicate_future_and_invalid_frames_do_not_refresh_evidence(self):
+        node = self.node()
+        node.aux.accept(dict(mode='listen', key='round-1'), self.monotonic)
+        node._image(self.image())
+        self.assertEqual(len(node.rx.history), 1)
+        self.assertEqual(len(self.aux_messages), 1)
+        self.monotonic = 10.6
+        self.ros_time = 100.6
+        for stamp in (100., 100.1, 101., 0., float('nan'), float('inf')):
+            with self.subTest(stamp=stamp):
+                node._image(self.image(stamp))
+                self.assertEqual(node._last_image_at, 10.)
+                self.assertEqual(len(node.rx.history), 1)
+                self.assertEqual(len(self.aux_messages), 1)
+                self.assertFalse(node.ready)
+        node._image(self.image(100.6))
+        self.assertTrue(node.ready)
+        self.assertEqual(len(node.rx.history), 2)
+        self.assertEqual(len(self.aux_messages), 2)
+
+    def test_duplicate_recent_stamp_does_not_count_as_another_sample(self):
+        node = self.node()
+        node._image(self.image())
+        self.monotonic = 10.04
+        self.ros_time = 100.04
+        node._image(self.image())
+        self.assertEqual(len(node.rx.history), 1)
+        self.assertEqual(node._last_image_at, 10.)
+        node._image(self.image(100.04))
+        self.assertEqual(len(node.rx.history), 2)
+
+    def test_beacon_monitors_auxiliary_but_data_sampling_waits_for_listen(self):
+        node = self.node()
+        node.aux.accept(dict(mode='beacon', color='GREEN', key='round-1'), self.monotonic)
+        node._image(self.image())
+        self.assertEqual(self.aux_messages[-1]['colors'], ['BLUE'])
+        self.assertEqual(node._last_symbol, 'BLUE')
+        self.assertEqual(len(node.rx.history), 0)
+        node.aux.accept(dict(mode='listen', key='round-1-listen'), self.monotonic)
+        self.monotonic = 10.04
+        self.ros_time = 100.04
+        node._image(self.image(100.04))
+        self.assertEqual(len(node.rx.history), 1)
+        self.assertEqual(node.rx.history[-1][1], 'BLUE')
+
+    def test_legacy_mode_keeps_existing_readiness_and_sampling(self):
+        node = self.node(enabled=False)
+        self.assertTrue(node.ready)
+        node._image(self.image(0.))
+        node._image(self.image(0.))
+        self.assertEqual(len(node.rx.history), 2)
+        self.monotonic = 20.
+        self.assertTrue(node.ready)
+
+    def test_disabled_data_gate_keeps_auxiliary_camera_evidence_available(self):
+        node = self.node()
+        node.receiver_enabled = False
+        node.vision.reset_background()
+        node.aux.accept(dict(mode='listen', key='round-1'), self.monotonic)
+        node._image(self.image())
+        self.assertEqual(self.aux_messages[-1]['colors'], ['BLUE'])
+        self.assertEqual(node._last_image_at, 10.)
+        self.assertFalse(node.vision.ready)
+        self.assertFalse(node.ready)
+        self.assertEqual(len(node.rx.history), 0)
+
+    def test_own_sync_transmission_cannot_become_received_evidence(self):
+        node = self.node()
+        node.aux.accept(dict(mode='sync', key='round-1',period=.2,pairs=3), self.monotonic)
+        node._image(self.image())
+        self.assertEqual(self.aux_messages, [])
+        self.assertEqual(len(node.rx.history), 0)
+        self.assertEqual(node._last_symbol, 'UNKNOWN')
+
+
+if __name__ == '__main__':
+    unittest.main()

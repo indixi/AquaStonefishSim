@@ -4,15 +4,16 @@ from .protocol.state_machine import ProtocolConfig
 from .physical.link import Transmitter
 
 
-def frame_durations(codec, frames, timing):
+def frame_durations(codec, frames, timing, ack_without_preamble=False):
     """Seconds on the light for the shortest answer (ACK) and the longest frame."""
-    tx = Transmitter(codec, frames, timing)
+    tx = Transmitter(codec, frames, timing, ack_without_preamble=ack_without_preamble)
     ack = tx.duration(Frame(Kind.ACK, 1))
     longest = tx.duration(Frame(Kind.REPLY, 1, "0" * frames.max_payload_bits))
     return ack, longest
 
 
-def derive_protocol_config(codec, frames, timing, turnaround, settings,ack_after_accept=False):
+def derive_protocol_config(codec, frames, timing, turnaround, settings,ack_after_accept=False,
+                           ack_without_preamble=False):
     """A configured timeout of 0 means "use the minimum safe value".
 
     leader WRITE finished -> follower turnaround -> ACK on the light -> margin
@@ -20,7 +21,7 @@ def derive_protocol_config(codec, frames, timing, turnaround, settings,ack_after
                           -> longest REPLY on the light -> margin
     """
     cfg = dict(settings)
-    ack, longest = frame_durations(codec, frames, timing)
+    ack, longest = frame_durations(codec, frames, timing, ack_without_preamble=ack_without_preamble)
     margin = max(1., 2 * timing.period)
     app_timeout = float(cfg.get("app_timeout", ProtocolConfig.app_timeout))
     minimum = {"ack_timeout": turnaround + ack + margin,

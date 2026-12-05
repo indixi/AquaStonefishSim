@@ -12,6 +12,9 @@ from .physical.link import Timing,Transmitter,Receiver
 from .vision import make_classifier
 from .drivers.clock import MonotonicClock
 from .drivers.stonefish_led import LedDriver
+from .auxiliary import AuxiliaryLights
+from .vision.presence import ColorPresence
+from .vision.hue import HueClassifier
 
 class OpticalCommNode:
     def __init__(self):
@@ -25,6 +28,10 @@ class OpticalCommNode:
         self.vehicle=rospy.get_param("~vehicle_name")
         self.node_id=int(rospy.get_param("~node_id"))
         self.role=rospy.get_param("~role")
+        self.scene_auxiliary=rospy.get_param('~scene_auxiliary',False)
+        self.ack_without_preamble=rospy.get_param('~ack_without_preamble',False)
+        if type(self.scene_auxiliary) is not bool or type(self.ack_without_preamble) is not bool:raise ValueError('auxiliary/ACK flags must be boolean')
+        self.aux=AuxiliaryLights() if self.scene_auxiliary else None
         self.controlled_receiver=rospy.get_param("~controlled_receiver",False)
         if type(self.controlled_receiver) is not bool:raise ValueError("controlled_receiver must be boolean")
         self.receiver_enabled=not self.controlled_receiver
@@ -48,9 +55,9 @@ class OpticalCommNode:
         if self.frame_format not in ("legacy","whole_task"):raise ValueError("unknown frame_format")
         self.ack_after_accept=self.frame_format=="whole_task"
         self.frames=FrameCodec(8,8) if self.ack_after_accept else FrameCodec()
-        self.tx=Transmitter(self.codec,self.frames,self.timing)
+        self.tx=Transmitter(self.codec,self.frames,self.timing,ack_without_preamble=self.ack_without_preamble)
         self.rx=Receiver(self.codec,self.frames,self.timing)
-        protocol_cfg=derive_protocol_config(self.codec,self.frames,self.timing,self.turnaround,cfg,self.ack_after_accept)
+        protocol_cfg=derive_protocol_config(self.codec,self.frames,self.timing,self.turnaround,cfg,self.ack_after_accept,self.ack_without_preamble)
         _,longest=frame_durations(self.codec,self.frames,self.timing)
         # Upper bound for one WRITE or READ including every retry; demo clients wait this long.
         self.operation_wait_bound=(protocol_cfg.max_retries+1)*(max(protocol_cfg.ack_timeout,protocol_cfg.read_timeout)+longest+self.turnaround)+protocol_cfg.ack_timeout
@@ -58,19 +65,30 @@ class OpticalCommNode:
                                protocol_cfg,rospy.get_param("~peers",[2,3]),
                                max_payload_bits=self.frames.max_payload_bits,ack_after_accept=self.ack_after_accept)
         self.vision_mode=rospy.get_param("~vision_mode","brightness")
+        hue_settings=rospy.get_param('~hue_vision',{})
+        if self.scene_auxiliary:
+            if self.vision_mode!='hue' or rospy.get_param('~codec')!='hue_1bit':raise ValueError('scene auxiliary requires hue_1bit vision')
+            hue_settings=dict(hue_settings,exclude_signal_colors_from_background=True)
+            self.aux_vision=HueClassifier(**dict(hue_settings,background_frames=1))
+            self.presence=ColorPresence(**rospy.get_param('~presence',{}))
+            self._aux_shape=None
         self.vision=make_classifier(self.vision_mode,self.codec,
                                     vision=rospy.get_param("~vision",{}),
-                                    hue_vision=rospy.get_param("~hue_vision",{}))
+                                    hue_vision=hue_settings)
         self.led=LedDriver(self.vehicle,self.codec,rospy.get_param("~symbols"))
         self._settle_until=self.clock.now()+settle
         self._next_tx_at=0.;self._active_frame=None;self._was_ready=False
         self._last_status=-math.inf;self._last_observation=-math.inf
         self._last_debug=-math.inf
         self._last_image_at=None;self._last_symbol="UNKNOWN";self._last_received_frame=None
+        self._last_camera_stamp=None
         self._image_count=0;self._image_window_start=self.clock.now();self._camera_fps=0.0
         self.events=rospy.Publisher("~event",CommEvent,queue_size=50)
         self.status=rospy.Publisher("~state",String,queue_size=1,latch=True)
         self.observations=rospy.Publisher("~observation",String,queue_size=1)
+        if self.aux:
+            self.aux_observations=rospy.Publisher('~auxiliary/observation',String,queue_size=1)
+            self.aux_sub=rospy.Subscriber('~auxiliary/request',String,self._aux_request,queue_size=1)
         self.debug_images=rospy.Publisher("~debug_image",Image,queue_size=1)
         self.image_sub=rospy.Subscriber("/"+self.vehicle+"/rgb/image_color",Image,self._image,queue_size=1,buff_size=2**22)
         self.exposure_sub=rospy.Subscriber("/"+self.vehicle+"/rgb/exposure_compensation_ev",Float64,self._exposure,queue_size=1)
@@ -88,8 +106,28 @@ class OpticalCommNode:
         exposure_ready=(self.expected_exposure_ev is None or
                         self.applied_exposure_ev is not None and
                         abs(self.applied_exposure_ev-self.expected_exposure_ev)<1e-5)
-        return (getattr(self,"receiver_enabled",True) and exposure_ready and self.led.ready
+        camera_ready=(not getattr(self,'scene_auxiliary',False) or
+                      self._last_image_at is not None and self.clock.now()-self._last_image_at<.5)
+        return (camera_ready and getattr(self,"receiver_enabled",True) and exposure_ready and self.led.ready
                 and self.vision.ready and self.clock.now()>=self._settle_until)
+
+    def _aux_request(self,message):
+        with self.lock:
+            try:
+                value=json.loads(message.data)
+                if not isinstance(value,dict):raise ValueError('auxiliary request must be an object')
+                if value.get('mode') in ('pulse','sync') and self.role!='leader':raise ValueError('only leader broadcasts signals')
+                self.aux.accept(value,self.clock.now(),not_before=self._next_tx_at)
+            except (ValueError,KeyError,TypeError) as error:self.ros.logwarn_throttle(5,'Invalid auxiliary light request: %s',error)
+
+    def _aux_image(self,message,image,now):
+        import numpy as np
+        if self._aux_shape!=image.shape:
+            self.aux_vision.reset_background();self.aux_vision.classify(np.zeros_like(image));self._aux_shape=image.shape
+        observation=self.aux_vision.classify(image)
+        colors=self.presence.classify(self.aux_vision.pixel_counts)
+        self.aux_observations.publish(self.String(data=json.dumps(dict(colors=colors,image_stamp=message.header.stamp.to_sec(),counts=self.aux_vision.pixel_counts))))
+        return observation,colors
 
     def _receive_enabled(self,message):
         """Robot-local docking gate; moving images must not train the background."""
@@ -165,15 +203,25 @@ class OpticalCommNode:
             self.ros.logwarn_throttle(5,"Optical image conversion failed: "+str(error));return
         with self.lock:
             now=self.clock.now()
+            if getattr(self,'scene_auxiliary',False):
+                stamp=message.header.stamp.to_sec()
+                if stamp<=0 or not -.02<=self.ros.Time.now().to_sec()-stamp<=.25:return
+                if self._last_camera_stamp is not None and stamp<=self._last_camera_stamp:return
+                self._last_camera_stamp=stamp
             self._last_image_at=now;self._image_count+=1
             elapsed=now-self._image_window_start
             if elapsed>=1.0:
                 self._camera_fps=self._image_count/elapsed
                 self._image_count=0;self._image_window_start=now
+            auxiliary=getattr(self,'aux',None)
+            aux_observation=None
+            if auxiliary and auxiliary.monitoring(now) and not self.tx.busy and not auxiliary.pulse_active(now):
+                aux_observation,colors=self._aux_image(message,image,now)
             if not getattr(self,"receiver_enabled",True):
-                self._publish_debug(message,image,now,"RX_DISABLED")
+                self._publish_debug(message,image,now,'AUX '+','.join(colors) if aux_observation is not None else "RX_DISABLED",aux_observation,
+                                    self.aux_vision if aux_observation is not None else None)
                 return
-            if now<self._settle_until or self.tx.busy:
+            if now<self._settle_until or self.tx.busy or auxiliary and auxiliary.pulse_active(now):
                 self._publish_debug(message,image,now,"TX (RX paused)" if self.tx.busy else "SETTLING")
                 return
             try:
@@ -182,12 +230,18 @@ class OpticalCommNode:
             except ValueError as error:
                 self.ros.logwarn_throttle(5,"Optical image rejected: "+str(error));return
             label="BACKGROUND" if not self.vision.ready else observation.symbol+" -> "+("OFF" if observation.symbol=="UNKNOWN" else observation.symbol)
+            if aux_observation is not None:label+=' | AUX '+','.join(colors)
             self._publish_debug(message,image,now,label,observation)
             if now-self._last_observation>=.2:
                 self.observations.publish(self.String(data=json.dumps(asdict(observation))))
                 self._last_observation=now
             if not self.ready:return
+            if getattr(self,'ack_without_preamble',False):
+                pending=self.protocol.pending
+                peer=pending.frame.address if pending and pending.frame.kind.name=='WRITE' and pending.deadline is not None else None
+                self.rx.set_ack_context(peer)
             previous_errors=self.rx.errors
+            if auxiliary and auxiliary.command['mode']=='beacon':return  # data begins only after scene sync silences beacons
             frame=self.rx.observe(now,observation.symbol,observation.confidence)
             if self.rx.errors!=previous_errors:
                 detail=json.dumps(self.rx.last_error_detail,sort_keys=True)
@@ -200,13 +254,14 @@ class OpticalCommNode:
                 self.protocol.receive(frame,now)
                 self._flush()
 
-    def _publish_debug(self,message,image,now,label,observation=None):
+    def _publish_debug(self,message,image,now,label,observation=None,detector=None):
         if self.vision_mode!="hue" or now-self._last_debug<.2 or not self.debug_images.get_num_connections():return
         import cv2
         import numpy as np
-        mask=self.vision.debug_image if observation is not None else None
+        detector=detector or self.vision
+        mask=detector.debug_image if observation is not None else None
         canvas=np.zeros_like(image) if mask is None else mask.copy()
-        counts=self.vision.pixel_counts if observation is not None else {}
+        counts=detector.pixel_counts if observation is not None else {}
         lines=[label," ".join("%s:%d"%(k,v) for k,v in counts.items())+" min:%d"%self.vision.min_pixels,
                "COLOR=counted pixels; GRAY=rejected hue"]
         for i,line in enumerate(lines):
@@ -218,13 +273,15 @@ class OpticalCommNode:
         with self.lock:
             now=self.clock.now()
             ready=self.ready
+            auxiliary=getattr(self,'aux',None)
+            aux_symbol=auxiliary.symbol(now) if auxiliary else 'OFF'
             if self._was_ready and not ready:
                 self.tx.abort();self._active_frame=None;self.rx.reset()
                 self.protocol.abort("optical hardware became unavailable")
             self._was_ready=ready
             if ready:
                 self.protocol.tick(now)
-                if not self.tx.busy and now>=self._next_tx_at:
+                if not self.tx.busy and now>=self._next_tx_at and not (auxiliary and auxiliary.pulse_active(now)):
                     frame=self.protocol.pop_tx()
                     if frame is not None:
                         self._active_frame=frame;self.rx.reset()
@@ -233,7 +290,7 @@ class OpticalCommNode:
                             self.ros.loginfo('[ACK开始发送] %s address=%d',self.vehicle,frame.address)
                 try:
                     symbol,finished=self.tx.step(now)
-                    self.led.set_symbol(symbol)
+                    self.led.set_symbol(symbol if self.tx.busy or finished is not None else aux_symbol)
                     if finished is not None:
                         self.protocol.tx_done(finished,now)
                         self._active_frame=None;self.rx.reset()
@@ -246,10 +303,11 @@ class OpticalCommNode:
                     self._next_tx_at=now+self.turnaround
                     if failed:self.protocol.tx_failed(failed,now,str(error))
             else:
-                self.led.set_symbol("OFF")
+                self.led.set_symbol(aux_symbol)
             self._flush()
             if now-self._last_status>=1:
                 state={"ready":ready,"role":self.role,"node_id":self.node_id,"vehicle":self.vehicle,
+                       "scene_auxiliary":self.scene_auxiliary,"ack_without_preamble":self.ack_without_preamble,
                        "controlled_receiver":self.controlled_receiver,"receiver_enabled":self.receiver_enabled,
                        "frame_format":self.frame_format,"ack_after_accept":self.ack_after_accept,
                        "state":self.protocol.state,"peer_id":self.protocol.peer_id,

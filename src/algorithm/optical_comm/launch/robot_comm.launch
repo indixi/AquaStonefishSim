@@ -9,6 +9,9 @@
   <arg name="vision_min_pixels" default=""/>
   <arg name="frame_format" default="legacy"/>
   <arg name="controlled_receiver" default="false"/>
+  <arg name="scene_auxiliary" default="false"/>
+  <arg name="ack_without_preamble" default="false"/>
+  <arg name="auxiliary_config" default=""/>
   <node pkg="optical_comm" type="optical_comm_node.py" ns="$(arg vehicle_name)"
         name="optical_comm" output="screen">
     <rosparam command="load" file="$(find optical_comm)/config/robots.yaml"/>
@@ -17,10 +20,13 @@
     <rosparam command="load" file="$(find optical_comm)/config/protocol.yaml"/>
     <rosparam command="load" file="$(find optical_comm)/config/vision.yaml"/>
     <rosparam if="$(eval arg('profile_file') != '')" command="load" file="$(arg profile_file)"/>
+    <rosparam if="$(eval arg('auxiliary_config') != '')" command="load" file="$(arg auxiliary_config)"/>
     <param if="$(eval arg('codec') != '')" name="codec" value="$(arg codec)"/>
     <param name="vehicle_name" value="$(arg vehicle_name)"/>
     <param name="frame_format" value="$(arg frame_format)"/>
     <param name="controlled_receiver" type="bool" value="$(arg controlled_receiver)"/>
+    <param name="scene_auxiliary" type="bool" value="$(arg scene_auxiliary)"/>
+    <param name="ack_without_preamble" type="bool" value="$(arg ack_without_preamble)"/>
     <param name="protocol/app_timeout" value="30.0" type="double" if="$(eval arg('frame_format') == 'whole_task')"/>
     <param name="hue_vision/min_pixels" type="int" value="$(arg vision_min_pixels)" if="$(eval arg('vision_min_pixels') != '')"/>
     <param name="node_id" value="$(arg node_id)"/>

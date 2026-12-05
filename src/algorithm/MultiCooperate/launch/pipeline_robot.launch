@@ -4,9 +4,14 @@
   <arg name="execution_file"/><arg name="output_dir"/>
   <arg name="codec"/><arg name="camera_exposure_ev"/><arg name="vision_min_pixels"/>
   <arg name="startup_timeout"/><arg name="round_timeout"/>
+  <arg name="scene_auxiliary" default="true"/>
+  <arg name="auxiliary_config" default="$(find multi_cooperate)/config/communication/scenario_helpers.yaml"/>
   <include file="$(find optical_comm)/launch/robot_comm.launch">
     <arg name="vehicle_name" value="$(arg robot)"/><arg name="node_id" value="$(arg node_id)"/><arg name="role" value="$(arg role)"/>
     <arg name="frame_format" value="whole_task"/><arg name="controlled_receiver" value="true"/>
+    <arg name="scene_auxiliary" value="$(arg scene_auxiliary)"/>
+    <arg name="ack_without_preamble" value="$(arg scene_auxiliary)"/>
+    <arg name="auxiliary_config" value="$(arg auxiliary_config)"/>
     <arg name="vision_min_pixels" value="$(arg vision_min_pixels)"/>
     <arg name="exposure_compensation_ev" value="$(arg camera_exposure_ev)"/>
     <arg name="profile_file" value="$(find optical_comm)/config/hue.yaml"/><arg name="codec" value="$(arg codec)"/>
@@ -17,6 +22,8 @@
     <arg name="stop_topic" value="/$(arg robot)/mission/stop"/>
   </include>
   <node pkg="multi_cooperate" type="pipeline_node.py" name="pipeline" ns="$(arg robot)" output="screen" required="true">
+    <rosparam command="load" file="$(arg auxiliary_config)"/>
+    <param name="scene_auxiliary" type="bool" value="$(arg scene_auxiliary)"/>
     <param name="robot" value="$(arg robot)"/><param name="scene_file" value="$(arg scene_file)"/>
     <param name="catalog_file" value="$(arg catalog_file)"/><param name="output_dir" value="$(arg output_dir)"/>
     <param name="mission_file" value="$(arg mission_file)" if="$(eval arg('role') == 'leader')"/>
