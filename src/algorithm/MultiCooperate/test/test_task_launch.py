@@ -60,13 +60,14 @@ class TaskLaunchTests(unittest.TestCase):
         import yaml
         view=yaml.safe_load((PACKAGE/"rviz/task_communication.rviz").read_text())
         images=[v for v in view["Visualization Manager"]["Displays"] if v["Class"]=="rviz/Image"]
-        self.assertEqual({v["Image Topic"] for v in images},{"/"+n+"/rgb/image_color" for n in ("leader","follower_1","follower_2")})
+        self.assertEqual({v["Image Topic"] for v in images},{"/"+n+"/optical_comm/debug_image" for n in ("leader","follower_1","follower_2")})
         self.assertTrue(all(v["Enabled"] for v in images))
         launch=ET.parse(PACKAGE/"launch/task_communication.launch").getroot()
         self.assertIn("task_communication.rviz",launch.find("node[@pkg='rviz']").get("args"))
         for include in launch.findall("include"):
             if "robot_comm.launch" in include.get("file"):
                 self.assertEqual(include.find("arg[@name='exposure_compensation_ev']").get("value"),"$(arg camera_exposure_ev)")
+                self.assertEqual(include.find("arg[@name='vision_min_pixels']").get("value"),"$(arg vision_min_pixels)")
 
     def test_new_launch_has_no_motion_or_truth_nodes(self):
         root=ET.parse(PACKAGE/"launch/task_communication.launch").getroot()

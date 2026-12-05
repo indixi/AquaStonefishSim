@@ -25,21 +25,21 @@ Visualization Manager:
     Enabled: true
     Marker Topic: /follower_2/planning/markers
   - Class: rviz/Image
-    Name: leader receive camera (render exposure)
+    Name: leader processed light detection
     Enabled: true
-    Image Topic: /leader/rgb/image_color
+    Image Topic: /leader/optical_comm/debug_image
     Queue Size: 2
     Transport Hint: raw
   - Class: rviz/Image
-    Name: follower_1 receive camera (render exposure)
+    Name: follower_1 processed light detection
     Enabled: true
-    Image Topic: /follower_1/rgb/image_color
+    Image Topic: /follower_1/optical_comm/debug_image
     Queue Size: 2
     Transport Hint: raw
   - Class: rviz/Image
-    Name: follower_2 receive camera (render exposure)
+    Name: follower_2 processed light detection
     Enabled: true
-    Image Topic: /follower_2/rgb/image_color
+    Image Topic: /follower_2/optical_comm/debug_image
     Queue Size: 2
     Transport Hint: raw
   Views:

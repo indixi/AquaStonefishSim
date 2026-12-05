@@ -6,6 +6,7 @@
   <arg name="exposure_compensation_ev" default=""/>
   <arg name="profile_file" default=""/>
   <arg name="codec" default=""/>
+  <arg name="vision_min_pixels" default=""/>
   <node pkg="optical_comm" type="optical_comm_node.py" ns="$(arg vehicle_name)"
         name="optical_comm" output="screen">
     <rosparam command="load" file="$(find optical_comm)/config/robots.yaml"/>
@@ -16,6 +17,7 @@
     <rosparam if="$(eval arg('profile_file') != '')" command="load" file="$(arg profile_file)"/>
     <param if="$(eval arg('codec') != '')" name="codec" value="$(arg codec)"/>
     <param name="vehicle_name" value="$(arg vehicle_name)"/>
+    <param name="hue_vision/min_pixels" type="int" value="$(arg vision_min_pixels)" if="$(eval arg('vision_min_pixels') != '')"/>
     <param name="node_id" value="$(arg node_id)"/>
     <param name="role" value="$(arg role)"/>
     <param name="exposure_compensation_ev" type="double" value="$(arg exposure_compensation_ev)" if="$(eval arg('exposure_compensation_ev') != '')"/>

@@ -58,11 +58,13 @@ class OpticalCommNode:
         self._settle_until=self.clock.now()+settle
         self._next_tx_at=0.;self._active_frame=None;self._was_ready=False
         self._last_status=-math.inf;self._last_observation=-math.inf
+        self._last_debug=-math.inf
         self._last_image_at=None;self._last_symbol="UNKNOWN";self._last_received_frame=None
         self._image_count=0;self._image_window_start=self.clock.now();self._camera_fps=0.0
         self.events=rospy.Publisher("~event",CommEvent,queue_size=50)
         self.status=rospy.Publisher("~state",String,queue_size=1,latch=True)
         self.observations=rospy.Publisher("~observation",String,queue_size=1)
+        self.debug_images=rospy.Publisher("~debug_image",Image,queue_size=1)
         self.image_sub=rospy.Subscriber("/"+self.vehicle+"/rgb/image_color",Image,self._image,queue_size=1,buff_size=2**22)
         self.exposure_sub=rospy.Subscriber("/"+self.vehicle+"/rgb/exposure_compensation_ev",Float64,self._exposure,queue_size=1)
         self.request_sub=rospy.Subscriber("~request",CommRequest,self._request,queue_size=20)
@@ -132,12 +134,15 @@ class OpticalCommNode:
                 self._camera_fps=self._image_count/elapsed
                 self._image_count=0;self._image_window_start=now
             if now<self._settle_until or self.tx.busy:
+                self._publish_debug(message,image,now,"TX (RX paused)" if self.tx.busy else "SETTLING")
                 return
             try:
                 observation=self.vision.classify(image)
                 self._last_symbol=observation.symbol
             except ValueError as error:
                 self.ros.logwarn_throttle(5,"Optical image rejected: "+str(error));return
+            label="BACKGROUND" if not self.vision.ready else observation.symbol+" -> "+("OFF" if observation.symbol=="UNKNOWN" else observation.symbol)
+            self._publish_debug(message,image,now,label,observation)
             if now-self._last_observation>=.2:
                 self.observations.publish(self.String(data=json.dumps(asdict(observation))))
                 self._last_observation=now
@@ -151,6 +156,20 @@ class OpticalCommNode:
                 self._next_tx_at=max(self._next_tx_at,now+self.turnaround)
                 self.protocol.receive(frame,now)
                 self._flush()
+
+    def _publish_debug(self,message,image,now,label,observation=None):
+        if self.vision_mode!="hue" or now-self._last_debug<.2 or not self.debug_images.get_num_connections():return
+        import cv2
+        import numpy as np
+        mask=self.vision.debug_image if observation is not None else None
+        canvas=np.zeros_like(image) if mask is None else mask.copy()
+        counts=self.vision.pixel_counts if observation is not None else {}
+        lines=[label," ".join("%s:%d"%(k,v) for k,v in counts.items())+" min:%d"%self.vision.min_pixels,
+               "COLOR=counted pixels; GRAY=rejected hue"]
+        for i,line in enumerate(lines):
+            cv2.putText(canvas,line,(8,20+i*20),cv2.FONT_HERSHEY_SIMPLEX,.45,(255,255,255),1,cv2.LINE_AA)
+        result=self.cv.cv2_to_imgmsg(canvas,encoding="bgr8");result.header=message.header
+        self.debug_images.publish(result);self._last_debug=now
 
     def _tick(self,_event):
         with self.lock:

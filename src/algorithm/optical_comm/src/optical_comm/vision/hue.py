@@ -4,6 +4,7 @@ Hue settings use degrees, saturation is in [0, 1], and value/change use
 uint8 channel units. Centers and rejection gaps require camera calibration.
 """
 import math
+import colorsys
 import numpy as np
 
 from .color_brightness import Observation
@@ -54,6 +55,8 @@ class HueClassifier:
     def reset_background(self):
         self._background = None
         self._count = 0
+        self.debug_image = None
+        self.pixel_counts = {symbol:0 for symbol in self.centers}
 
     def classify(self, bgr):
         array = np.asarray(bgr)
@@ -62,6 +65,8 @@ class HueClassifier:
         value = array.astype(np.float32)
         if self._background is not None and self._background.shape != value.shape:
             self.reset_background()
+        self.debug_image = np.zeros_like(array)
+        self.pixel_counts = {symbol:0 for symbol in self.centers}
         if not self.ready:
             self._count += 1
             if self._background is None:
@@ -96,6 +101,14 @@ class HueClassifier:
         if len(symbols) > 1:
             accepted &= (ordered[:, 1] - ordered[:, 0]) > self.ambiguity_margin
         counts = np.bincount(nearest[accepted], minlength=len(symbols))
+        self.pixel_counts = dict(zip(symbols, map(int, counts)))
+        # Gray: passes brightness/change gates but fails hue acceptance.
+        # Full-brightness colors: pixels actually counted by the classifier.
+        display = np.full((len(pixels),3),60,dtype=np.uint8)
+        for index,symbol in enumerate(symbols):
+            rgb=colorsys.hsv_to_rgb(self.centers[symbol]/360.,1.,1.)
+            display[accepted & (nearest==index)] = tuple(round(c*255) for c in rgb[::-1])
+        self.debug_image[candidate] = display
         total = int(counts.sum())
         blue = int(counts[symbols.index("BLUE")]) if "BLUE" in symbols else 0
         green = int(counts[symbols.index("GREEN")]) if "GREEN" in symbols else 0
