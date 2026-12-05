@@ -8,6 +8,7 @@
   <arg name="codec" default=""/>
   <arg name="vision_min_pixels" default=""/>
   <arg name="frame_format" default="legacy"/>
+  <arg name="controlled_receiver" default="false"/>
   <node pkg="optical_comm" type="optical_comm_node.py" ns="$(arg vehicle_name)"
         name="optical_comm" output="screen">
     <rosparam command="load" file="$(find optical_comm)/config/robots.yaml"/>
@@ -19,6 +20,7 @@
     <param if="$(eval arg('codec') != '')" name="codec" value="$(arg codec)"/>
     <param name="vehicle_name" value="$(arg vehicle_name)"/>
     <param name="frame_format" value="$(arg frame_format)"/>
+    <param name="controlled_receiver" type="bool" value="$(arg controlled_receiver)"/>
     <param name="protocol/app_timeout" value="30.0" type="double" if="$(eval arg('frame_format') == 'whole_task')"/>
     <param name="hue_vision/min_pixels" type="int" value="$(arg vision_min_pixels)" if="$(eval arg('vision_min_pixels') != '')"/>
     <param name="node_id" value="$(arg node_id)"/>

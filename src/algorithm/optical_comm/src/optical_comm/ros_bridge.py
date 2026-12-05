@@ -18,13 +18,16 @@ class OpticalCommNode:
         import rospy
         from cv_bridge import CvBridge,CvBridgeError
         from sensor_msgs.msg import Image
-        from std_msgs.msg import String,Float64
+        from std_msgs.msg import String,Float64,Bool
         from optical_comm.msg import CommRequest,CommEvent
         self.ros=rospy;self.String=String;self.EventMessage=CommEvent;self.CvBridgeError=CvBridgeError
         self.lock=threading.RLock();self.clock=MonotonicClock();self.cv=CvBridge()
         self.vehicle=rospy.get_param("~vehicle_name")
         self.node_id=int(rospy.get_param("~node_id"))
         self.role=rospy.get_param("~role")
+        self.controlled_receiver=rospy.get_param("~controlled_receiver",False)
+        if type(self.controlled_receiver) is not bool:raise ValueError("controlled_receiver must be boolean")
+        self.receiver_enabled=not self.controlled_receiver
         self.expected_exposure_ev=rospy.get_param("~exposure_compensation_ev",None)
         if self.expected_exposure_ev is not None:
             if (type(self.expected_exposure_ev) not in (int,float) or not math.isfinite(self.expected_exposure_ev)
@@ -72,6 +75,8 @@ class OpticalCommNode:
         self.image_sub=rospy.Subscriber("/"+self.vehicle+"/rgb/image_color",Image,self._image,queue_size=1,buff_size=2**22)
         self.exposure_sub=rospy.Subscriber("/"+self.vehicle+"/rgb/exposure_compensation_ev",Float64,self._exposure,queue_size=1)
         self.request_sub=rospy.Subscriber("~request",CommRequest,self._request,queue_size=20)
+        self.receive_enable_sub=(rospy.Subscriber("~receive_enabled",Bool,self._receive_enabled,queue_size=1)
+                                 if self.controlled_receiver else None)
         self.timer=rospy.Timer(rospy.Duration(1/hz),self._tick)
         rospy.on_shutdown(self._shutdown)
         rospy.loginfo("Optical %s id=%d T=%.3fs preamble=%d guard=%d ACK timeout=%.2fs READ timeout=%.2fs",
@@ -83,7 +88,25 @@ class OpticalCommNode:
         exposure_ready=(self.expected_exposure_ev is None or
                         self.applied_exposure_ev is not None and
                         abs(self.applied_exposure_ev-self.expected_exposure_ev)<1e-5)
-        return exposure_ready and self.led.ready and self.vision.ready and self.clock.now()>=self._settle_until
+        return (getattr(self,"receiver_enabled",True) and exposure_ready and self.led.ready
+                and self.vision.ready and self.clock.now()>=self._settle_until)
+
+    def _receive_enabled(self,message):
+        """Robot-local docking gate; moving images must not train the background."""
+        with self.lock:
+            if not self.controlled_receiver:return
+            enabled=bool(message.data)
+            if enabled==self.receiver_enabled:return
+            self.receiver_enabled=enabled
+            self.rx.reset();self._last_symbol="UNKNOWN"
+            if enabled:
+                self.vision.reset_background()
+                self._settle_until=max(self._settle_until,self.clock.now()+.5)
+            else:
+                self.tx.abort();self._active_frame=None;self._was_ready=False
+                self.protocol.abort("local receive gate disabled")
+                self.led.set_symbol("OFF",force=True)
+                self._flush()
 
     def _exposure(self,message):
         with self.lock:
@@ -113,13 +136,17 @@ class OpticalCommNode:
             request_id=message.request_id or uuid.uuid4().hex[:12]
             try:
                 if not self.ready:raise ValueError("not ready: need light backend, requested camera exposure and idle-camera background")
-                names={1:"WRITE",2:"READ",3:"PROVIDE",4:"ACCEPT_WRITE"}
+                names={1:"WRITE",2:"READ",3:"PROVIDE",4:"ACCEPT_WRITE",5:"SEND",6:"ACCEPT_SILENT"}
                 operation=names.get(message.operation)
                 if operation is None:raise ValueError("unknown operation")
                 now=self.clock.now()
-                if operation=="ACCEPT_WRITE":
-                    if message.bits:raise ValueError("ACCEPT_WRITE must not carry data")
-                    self.protocol.accept_write(request_id,now)
+                if operation in ("ACCEPT_WRITE","ACCEPT_SILENT"):
+                    if message.bits:raise ValueError("ACCEPT operations must not carry data")
+                    self.protocol.accept_write(request_id,now,ack=operation=="ACCEPT_WRITE")
+                    if operation=="ACCEPT_SILENT":
+                        self._publish_event("WRITE_ACCEPTED_SILENT",request_id,peer=self.protocol.leader_id)
+                elif operation=="SEND":
+                    self.protocol.submit_unconfirmed(message.peer_id,message.bits,request_id,now)
                 elif operation=="PROVIDE":
                     self.protocol.provide_bits(request_id,message.bits,now)
                 else:
@@ -140,6 +167,9 @@ class OpticalCommNode:
             if elapsed>=1.0:
                 self._camera_fps=self._image_count/elapsed
                 self._image_count=0;self._image_window_start=now
+            if not getattr(self,"receiver_enabled",True):
+                self._publish_debug(message,image,now,"RX_DISABLED")
+                return
             if now<self._settle_until or self.tx.busy:
                 self._publish_debug(message,image,now,"TX (RX paused)" if self.tx.busy else "SETTLING")
                 return
@@ -210,6 +240,7 @@ class OpticalCommNode:
             self._flush()
             if now-self._last_status>=1:
                 state={"ready":ready,"role":self.role,"node_id":self.node_id,"vehicle":self.vehicle,
+                       "controlled_receiver":self.controlled_receiver,"receiver_enabled":self.receiver_enabled,
                        "frame_format":self.frame_format,"ack_after_accept":self.ack_after_accept,
                        "state":self.protocol.state,"peer_id":self.protocol.peer_id,
                        "tx_busy":self.tx.busy,"vision_ready":self.vision.ready,

@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Per-robot optical/task/execution adapter; only leader loads allocation."""
+import json
+import math
+import threading
+import time
+from pathlib import Path
+import yaml
+import rospy
+from nav_msgs.msg import Odometry
+from std_msgs.msg import String,Bool
+from visualization_msgs.msg import MarkerArray
+from optical_comm.msg import CommRequest,CommEvent
+from multi_cooperate.interfaces import load_scene,plan_robot
+from multi_cooperate.task_encoding.catalog import validate_catalog
+from multi_cooperate.task_encoding.codec import TaskCodec
+from multi_cooperate.communication.pipeline import PipelineEndpoint,LeaderPipeline
+from multi_cooperate.visualization.markers import plan_markers,PALETTE
+
+
+class PipelineNode:
+    def __init__(self):
+        self.lock=threading.RLock();self.name=rospy.get_param('~robot')
+        self.scene=load_scene(rospy.get_param('~scene_file'))
+        catalog=json.loads(Path(rospy.get_param('~catalog_file')).read_text(encoding='utf-8'))
+        validate_catalog(catalog,self.scene)
+        self.codec=TaskCodec(catalog,self.scene,self.name);self.identity=catalog['addresses'][self.name]
+        self.output=Path(rospy.get_param('~output_dir'))/self.name;self.output.mkdir(parents=True,exist_ok=True)
+        self.requests=rospy.Publisher('optical_comm/request',CommRequest,queue_size=20)
+        self.gate=rospy.Publisher('optical_comm/receive_enabled',Bool,queue_size=1,latch=True)
+        self.decisions=rospy.Publisher('mission/decision',String,queue_size=1,latch=True)
+        self.stops=rospy.Publisher('mission/stop',String,queue_size=1,latch=True)
+        self.status=rospy.Publisher('pipeline/state',String,queue_size=1,latch=True)
+        self.markers=rospy.Publisher('planning/markers',MarkerArray,queue_size=1,latch=True)
+        self.endpoint=PipelineEndpoint(self.codec,self.prepare);self.leader=None
+        self.timeout=float(rospy.get_param('~round_timeout',900.))
+        self.startup_timeout=float(rospy.get_param('~startup_timeout',120.))
+        if any(not math.isfinite(v) or v<=0 for v in (self.timeout,self.startup_timeout)):
+            raise ValueError('timeouts must be finite and positive')
+        if self.identity==1:
+            mission=yaml.safe_load(Path(rospy.get_param('~mission_file')).read_text(encoding='utf-8'))
+            self.leader=LeaderPipeline(self.scene,mission,self.codec,self.endpoint,self.timeout)
+        self.execution={};self.execution_at=None;self.optical={};self.optical_at=None
+        self.odom={};self.created=time.monotonic();self.last_task_at=None
+        self.all_docked_since=None;self.last_publish=0.;self.last_phase=None;self.last_gate=None
+        self.awaiting_silent=None;self.silent_deadline=None;self.request_deadline=None;self.current_request=None
+        self.error='';self.finished_at=None
+        self.subs=[rospy.Subscriber('mission/status',String,self.on_execution,queue_size=1),
+                   rospy.Subscriber('optical_comm/state',String,self.on_optical,queue_size=1),
+                   rospy.Subscriber('optical_comm/event',CommEvent,self.on_event,queue_size=50)]
+        names=[r['name'] for r in self.scene['robots']] if self.leader else [self.name]
+        self.subs.extend(rospy.Subscriber('/'+n+'/odometry',Odometry,self.on_odometry,callback_args=n,queue_size=1) for n in names)
+        self.gate.publish(Bool(data=False));self.last_gate=False
+        self.timer=rospy.Timer(rospy.Duration(.1),self.tick)
+
+    def prepare(self,decision):
+        plan=plan_robot(self.scene,self.name,decision)
+        (self.output/('round_%d_plan.json'%decision['round_id'])).write_text(json.dumps(plan,indent=2),encoding='utf-8')
+        self.markers.publish(plan_markers(plan,self.scene['depth'],PALETTE[(self.identity-1)%len(PALETTE)]))
+        rospy.loginfo('%s prepared round %d; waiting for optical START',self.name,decision['round_id'])
+
+    def on_odometry(self,msg,name):
+        with self.lock:self.odom[name]=msg
+
+    def on_execution(self,msg):
+        with self.lock:
+            try:
+                value=json.loads(msg.data)
+                if not isinstance(value,dict):raise ValueError('execution status must be an object')
+                self.execution=value;self.execution_at=time.monotonic()
+                if value.get('phase')=='error':self.fail('local executor: '+str(value.get('error')));return
+                if value.get('round_id')==self.endpoint.round_id:
+                    self.endpoint.observe_execution(value['round_id'],value.get('arrived') is True,value.get('found') is True)
+            except (ValueError,KeyError,TypeError) as error:self.fail('execution status: '+str(error))
+
+    def on_optical(self,msg):
+        with self.lock:
+            try:
+                value=json.loads(msg.data)
+                if (value.get('node_id')!=self.identity or value.get('vehicle')!=self.name or
+                        value.get('frame_format')!='whole_task' or not value.get('ack_after_accept') or
+                        not value.get('controlled_receiver')):
+                    raise ValueError('pipeline requires own controlled whole_task optical endpoint')
+                bound=value.get('operation_wait_bound')
+                if type(bound) not in (int,float) or not math.isfinite(bound) or bound<=0:raise ValueError('invalid optical wait bound')
+                self.optical=value;self.optical_at=time.monotonic()
+            except (ValueError,KeyError,TypeError) as error:self.fail(str(error))
+
+    def execution_fresh(self,now):return self.execution_at is not None and now-self.execution_at<.6
+
+    def send_local(self,operation,token,bits=''):
+        self.requests.publish(CommRequest(operation=operation,peer_id=1,bits=bits,request_id=token))
+
+    def on_event(self,msg):
+        with self.lock:
+            if msg.node_id!=self.identity:return
+            now=time.monotonic()
+            try:
+                if self.leader:
+                    self.leader.on_event(msg.kind,msg.request_id,msg.peer_id,msg.bits,msg.detail,now)
+                elif msg.peer_id==1:
+                    if msg.kind=='DATA_RECEIVED':
+                        previous=self.endpoint.round_id
+                        acknowledge=self.endpoint.receive(msg.bits)
+                        if self.endpoint.round_id!=previous:self.last_task_at=now
+                        if acknowledge:self.send_local(CommRequest.ACCEPT_WRITE,msg.request_id)
+                        else:
+                            # Wait for this *local* delivery event before moving
+                            # and disabling receive; there is no optical ACK.
+                            self.awaiting_silent=msg.request_id;self.silent_deadline=now+5.
+                            self.send_local(CommRequest.ACCEPT_SILENT,msg.request_id)
+                    elif msg.kind=='WRITE_ACCEPTED_SILENT' and msg.request_id==self.awaiting_silent:
+                        self.awaiting_silent=None;self.silent_deadline=None
+                    elif msg.kind=='DATA_REQUEST':
+                        fresh=self.execution_fresh(now) and self.docked_geometry([self.name])
+                        self.send_local(CommRequest.PROVIDE,msg.request_id,self.endpoint.result_bits(fresh))
+                        rospy.loginfo('%s replying round=%d ready=%s found=%s',self.name,self.endpoint.round_id,
+                                      self.endpoint.phase=='docked' and fresh,self.endpoint.found if fresh and self.endpoint.phase=='docked' else False)
+                self.flush_actions()
+            except (ValueError,KeyError,TypeError,OSError) as error:
+                self.error=str(error);rospy.logwarn('%s rejected optical application message: %s',self.name,error)
+
+    def flush_actions(self):
+        if self.awaiting_silent:return
+        for action in self.endpoint.drain_actions():
+            if action['kind']=='execute':
+                self.decisions.publish(String(data=json.dumps(action['decision'])))
+                rospy.loginfo('%s START round %d: local exploration and return',self.name,action['decision']['round_id'])
+            else:self.stops.publish(String(data='failed' if action['failed'] else 'complete'))
+
+    def docked_geometry(self,names):
+        # Neighbor odometry is only a simulation stand-in for observing docking
+        # geometry. Never subscribe to another robot's found/task status.
+        if self.endpoint.task.decision is None:
+            poses={r['name']:r['pose'] for r in self.scene['robots']}
+        else:
+            dock_id=self.endpoint.task.decision['rendezvous_id']
+            poses=next(d['poses'] for d in self.scene['rendezvous'] if d['id']==dock_id)
+        stamp=rospy.Time.now().to_sec()
+        for name in names:
+            msg=self.odom.get(name)
+            if msg is None or msg.header.stamp.to_sec()<=0 or not -.02<=stamp-msg.header.stamp.to_sec()<=.3:return False
+            p=msg.pose.pose.position;q=msg.pose.pose.orientation;v=msg.twist.twist
+            yaw=math.atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z));target=poses[name]
+            angle=math.atan2(math.sin(yaw-target[3]),math.cos(yaw-target[3]))
+            if (math.hypot(p.x-target[0],p.y-target[1])>.15 or abs(p.z-target[2])>.12 or abs(angle)>.12 or
+                    math.hypot(v.linear.x,v.linear.y)>.06 or abs(v.linear.z)>.04 or abs(v.angular.z)>.08):return False
+        return True
+
+    def fail(self,reason):
+        self.error=str(reason)
+        if self.leader:self.leader.fail(reason)
+        elif self.endpoint.phase not in ('complete','failed'):
+            self.endpoint.phase='failed';self.endpoint.actions.append(dict(kind='stop',failed=True))
+        self.awaiting_silent=None;self.flush_actions()
+
+    def tick(self,event):
+        with self.lock:
+            now=time.monotonic();fresh=self.execution_fresh(now)
+            stationary=fresh and (self.execution.get('ready') is True or self.execution.get('arrived') is True)
+            # A received START has already changed endpoint.phase, but its
+            # silent local acceptance must be consumed before disabling RX.
+            receiving=bool(stationary and self.docked_geometry([self.name]) and
+                           (self.awaiting_silent or self.endpoint.phase in ('waiting_task','armed','docked','complete')))
+            if receiving!=self.last_gate:self.gate.publish(Bool(data=receiving));self.last_gate=receiving
+            link_ready=self.optical_at is not None and now-self.optical_at<3 and self.optical.get('ready') is True
+            if self.awaiting_silent and now>=self.silent_deadline:self.fail('local silent acceptance timeout')
+            if self.endpoint.round_id==0 and now-self.created>self.startup_timeout:self.fail('pipeline startup timeout')
+            if not self.leader and self.last_task_at is not None and now-self.last_task_at>self.timeout:
+                if self.endpoint.phase not in ('complete','failed'):self.fail('local round timeout: missing START, return or next decision')
+            if self.leader:
+                geometry=self.docked_geometry([r['name'] for r in self.scene['robots']])
+                if not geometry:self.all_docked_since=None
+                elif self.all_docked_since is None:self.all_docked_since=now
+                can_communicate=link_ready and self.all_docked_since is not None and now-self.all_docked_since>=2.
+                self.leader.tick(now,can_communicate,fresh)
+                pending=self.leader.pending
+                if pending and pending['request_id']==self.current_request and self.request_deadline is not None and now>=self.request_deadline:
+                    self.leader.fail('optical operation watchdog expired')
+                for request in self.leader.drain_requests():
+                    operation={'WRITE':CommRequest.WRITE,'READ':CommRequest.READ,'SEND':CommRequest.SEND}[request['operation']]
+                    self.requests.publish(CommRequest(operation=operation,peer_id=request['peer_id'],bits=request['bits'],request_id=request['request_id']))
+                    self.current_request=request['request_id'];self.request_deadline=now+self.optical.get('operation_wait_bound',120.)+5.
+                    rospy.loginfo('leader round %d %s peer=%d payload=%d bits',self.leader.round_id,request['operation'],request['peer_id'],len(request['bits']))
+            self.flush_actions()
+            phase=self.leader.phase if self.leader else self.endpoint.phase
+            if phase!=self.last_phase:
+                rospy.loginfo('%s pipeline phase=%s round=%d',self.name,phase,self.leader.round_id if self.leader else self.endpoint.round_id)
+                if phase=='failed':rospy.logerr('%s pipeline failed: %s',self.name,self.leader.error if self.leader else self.error)
+                elif phase=='complete' and self.leader:rospy.loginfo('Pipeline complete: found=%s results=%s',self.leader.found,json.dumps(self.leader.history))
+                self.last_phase=phase
+            if phase in ('complete','failed') and self.finished_at is None:self.finished_at=now
+            if now-self.last_publish>=.5:
+                result=dict(robot=self.name,phase=phase,round_id=self.leader.round_id if self.leader else self.endpoint.round_id,
+                            local_phase=self.endpoint.phase,local_found=self.endpoint.found,optical_ready=link_ready,
+                            receiver_enabled=receiving,execution_fresh=fresh,error=self.leader.error if self.leader else self.error,
+                            elapsed_seconds=(self.finished_at or now)-self.created)
+                if self.leader:result.update(found=self.leader.found,round_results=self.leader.results,history=self.leader.history,
+                                             pending=None if not self.leader.pending else {k:v for k,v in self.leader.pending.items() if k!='bits'})
+                self.status.publish(String(data=json.dumps(result)))
+                (self.output/'pipeline_state.json').write_text(json.dumps(result,indent=2),encoding='utf-8')
+                self.last_publish=now
+
+
+if __name__=='__main__':
+    rospy.init_node('pipeline');node=PipelineNode();rospy.spin()

@@ -1,9 +1,13 @@
 <launch>
   <arg name="robot"/><arg name="scene_file"/><arg name="execution_file"/>
+  <arg name="hold_before_task" default="false"/>
+  <arg name="stop_topic" default="/multi_cooperate/mission/stop"/>
   <group ns="$(arg robot)">
     <node pkg="multi_cooperate" type="robot_executor.py" name="executor" output="screen" required="true">
       <param name="robot" value="$(arg robot)"/><param name="scene_file" value="$(arg scene_file)"/>
       <param name="execution_file" value="$(arg execution_file)"/>
+      <param name="hold_before_task" value="$(arg hold_before_task)" type="bool"/>
+      <param name="stop_topic" value="$(arg stop_topic)"/>
     </node>
     <node pkg="robot_control" type="cascaded_pid_tracker.py" name="cascaded_pid_tracker" output="screen" required="true">
       <rosparam command="load" file="$(find robot_control)/config/bricsbot_cascade_pid.yaml"/>

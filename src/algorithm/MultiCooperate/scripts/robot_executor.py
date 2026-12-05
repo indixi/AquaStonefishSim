@@ -12,6 +12,7 @@ from std_msgs.msg import String,Bool
 from visualization_msgs.msg import MarkerArray,Marker
 from multi_cooperate.interfaces import load_scene
 from multi_cooperate.execution.follower import RouteExecutor
+from multi_cooperate.execution.hold import StandbyHold
 from multi_cooperate.visualization.markers import plan_markers,PALETTE
 
 def state(msg):
@@ -26,6 +27,7 @@ class ExecutorNode:
         self.config=yaml.safe_load(Path(rospy.get_param("~execution_file")).read_text(encoding="utf-8"))
         self.names=[r["name"] for r in self.scene["robots"]]
         self.lock=threading.RLock();self.odom={};self.pending=None;self.executor=None
+        self.standby=StandbyHold(self.scene,self.name,self.config) if rospy.get_param("~hold_before_task",False) else None
         self.current_round=None;self.arrived=False;self.found=False;self.stopped=False;self.terminal_hold=False;self.error=None
         self.last_time=None;self.last_status=0.0;self.track=RosPath();self.track.header.frame_id="world_ned"
         self.velocity=rospy.Publisher("control/reference_velocity",TwistStamped,queue_size=1)
@@ -33,7 +35,7 @@ class ExecutorNode:
         self.markers=rospy.Publisher("planning/markers",MarkerArray,queue_size=1,latch=True)
         self.actual=rospy.Publisher("planning/actual",RosPath,queue_size=1,latch=True)
         self.subs=[rospy.Subscriber("/"+name+"/odometry",Odometry,self.observe,callback_args=name,queue_size=1) for name in self.names]
-        self.subs.extend([rospy.Subscriber("mission/decision",String,self.decide),rospy.Subscriber("mission/found",Bool,self.detect),rospy.Subscriber("/multi_cooperate/mission/stop",String,self.stop)])
+        self.subs.extend([rospy.Subscriber("mission/decision",String,self.decide),rospy.Subscriber("mission/found",Bool,self.detect),rospy.Subscriber(rospy.get_param("~stop_topic","/multi_cooperate/mission/stop"),String,self.stop)])
         self.timer=rospy.Timer(rospy.Duration(0.05),self.tick);rospy.on_shutdown(self.shutdown)
     def observe(self,msg,name):
         with self.lock:
@@ -67,9 +69,12 @@ class ExecutorNode:
             pose,velocity=state(own)
             fresh=lambda msg:msg.header.stamp.to_sec()>0 and -.02<=t-msg.header.stamp.to_sec()<=.3
             if any(name not in self.odom or not fresh(self.odom[name]) for name in self.names):
+                self.invalidate_standby(now)
                 self.publish_velocity([0,0,0,0],pose,now);self.last_time=t;return
             dt=.05 if self.last_time is None else t-self.last_time;self.last_time=t
-            if dt<=0 or dt>.25:self.publish_velocity([0,0,0,0],pose,now);return
+            if dt<=0 or dt>.25:
+                self.invalidate_standby(now)
+                self.publish_velocity([0,0,0,0],pose,now);return
             try:
                 if self.error and self.pending is None:
                     self.publish_velocity([0,0,0,0],pose,now);return
@@ -85,6 +90,12 @@ class ExecutorNode:
                     if name!=self.name:
                         p,v=state(msg);neighbors.append(dict(name=name,position=p[:2],velocity=v))
                 if self.executor is None:
+                    if getattr(self,"standby",None) is not None and (not self.stopped or self.terminal_hold):
+                        result=self.standby.update(pose,velocity,neighbors,dt)
+                        self.publish_velocity(result["velocity"],pose,now)
+                        if t-self.last_status>.2:self.publish_waiting(now,result["ready"])
+                        return
+                    self.invalidate_standby(now)
                     self.publish_velocity([0,0,0,0],pose,now);return
                 if self.stopped and not self.terminal_hold:
                     # Stop on failure without advancing the route.
@@ -101,6 +112,12 @@ class ExecutorNode:
                 self.error=str(e);self.publish_velocity([0,0,0,0],pose,now)
                 self.status.publish(String(data=json.dumps(dict(round_id=self.current_round,phase="error",arrived=False,error=self.error))))
                 rospy.logerr_throttle(2,"%s execution error: %s",self.name,self.error)
+    def publish_waiting(self,now,ready):
+        self.status.publish(String(data=json.dumps(dict(round_id=None,phase="waiting_task",arrived=False,ready=ready))))
+        self.last_status=now.to_sec()
+    def invalidate_standby(self,now):
+        if self.executor is None and getattr(self,"standby",None) is not None:
+            self.standby.reset();self.publish_waiting(now,False)
     def shutdown(self):
         try:self.velocity.publish(TwistStamped())
         except rospy.ROSException:pass

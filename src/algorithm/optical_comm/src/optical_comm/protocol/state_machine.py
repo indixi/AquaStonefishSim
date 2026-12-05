@@ -1,9 +1,10 @@
 """Leader-polled half-duplex exchanges. No ROS, camera or LED dependencies.
 
-Only two exchanges exist:
+Two confirmed exchanges and one optional unconfirmed transmission exist:
 
     write:  leader WRITE(addr, bits) -> follower ACK(addr)
     read:   leader READ(addr)        -> follower REPLY(addr, bits)
+    send:   leader WRITE(addr, bits) -> application consumes without ACK
 
 The leader is the only node that starts a transmission; a follower only
 answers frames addressed to it. The leader keeps at most one operation in
@@ -76,6 +77,7 @@ class Protocol:
         self.config = config or ProtocolConfig()
         self.peers = None if peers is None else frozenset(peers)
         self.pending = None   # leader: operation waiting for an answer
+        self._unconfirmed = None  # leader: one frame awaiting transmitter completion
         self._waiting = None  # follower: (token, deadline) waiting for PROVIDE
         self._token = 0
         self._tx = deque()
@@ -84,6 +86,7 @@ class Protocol:
     # ---- queues consumed by the ROS bridge -------------------------------
     @property
     def state(self):
+        if self._unconfirmed:return "SENDING"
         if self.pending:
             return "WAIT_ACK" if self.pending.frame.kind == Kind.WRITE else "WAIT_REPLY"
         if self._waiting or self._waiting_write:
@@ -94,7 +97,8 @@ class Protocol:
     def peer_id(self):
         if self.role == "follower":
             return self.leader_id
-        return self.pending.frame.address if self.pending else 0
+        active=self.pending or self._unconfirmed
+        return active.frame.address if active else 0
 
     def pop_tx(self):
         return self._tx.popleft() if self._tx else None
@@ -116,7 +120,7 @@ class Protocol:
     def submit(self, operation, peer_id, bits="", request_id="", now=0):
         if self.role != "leader":
             raise ValueError("followers only answer; use PROVIDE for a pending READ")
-        if self.pending:
+        if self.pending or self._unconfirmed:
             raise ValueError("an operation is already pending")
         try:
             kind = {"WRITE": Kind.WRITE, "READ": Kind.READ}[operation.upper()]
@@ -130,6 +134,12 @@ class Protocol:
         self.pending = Pending(frame, request_id)
         self._tx.append(frame)
 
+    def submit_unconfirmed(self,peer_id,bits,request_id="",now=0):
+        """Send one WRITE frame, with application-defined no-ACK semantics."""
+        self.submit("WRITE",peer_id,bits,request_id,now)
+        self._unconfirmed=self.pending
+        self.pending=None
+
     # ---- follower: upper-layer answer to DATA_REQUEST --------------------
     def provide_bits(self, token, bits, now):
         if self.role != "follower" or not self._waiting or token != self._waiting[0]:
@@ -138,29 +148,41 @@ class Protocol:
         self._waiting = None
         self._tx.append(Frame(Kind.REPLY, self.node_id, bits))
 
-    def accept_write(self,token,now):
+    def accept_write(self,token,now,ack=True):
+        if type(ack) is not bool:raise ValueError("ack must be boolean")
         if self.role!="follower" or not self._waiting_write or token!=self._waiting_write[0]:
             raise ValueError("no matching optical WRITE acceptance")
         if now>=self._waiting_write[2]:raise ValueError("WRITE acceptance expired")
         self._waiting_write=None
-        self._tx.append(Frame(Kind.ACK,self.node_id))
+        if ack:self._tx.append(Frame(Kind.ACK,self.node_id))
 
     # ---- transmitter feedback --------------------------------------------
     def tx_done(self, frame, now):
         """Answer timeout starts only after the whole frame has been shown."""
+        if self._unconfirmed and self._unconfirmed.frame==frame:
+            request=self._unconfirmed;self._unconfirmed=None
+            self._event("SEND_COMPLETED",request.request_id,peer=frame.address)
+            return
         if self.pending and self.pending.frame == frame:
             timeout = self.config.read_timeout if frame.kind == Kind.READ else self.config.ack_timeout
             self.pending.deadline = now + timeout
 
     def tx_failed(self, frame, now, detail):
         self._event("TX_FAILED", detail=detail)
+        if self._unconfirmed and self._unconfirmed.frame==frame:
+            request=self._unconfirmed;self._unconfirmed=None;self._tx.clear()
+            self._event("FAILED",request.request_id,detail=detail,peer=frame.address)
+            return
         if self.pending and self.pending.frame == frame:
             self.pending.deadline = now  # let tick() decide retry or failure
 
     def abort(self, detail):
         if self.pending:
             self._event("FAILED", self.pending.request_id, detail=detail)
+        if self._unconfirmed:
+            self._event("FAILED",self._unconfirmed.request_id,detail=detail,peer=self._unconfirmed.frame.address)
         self.pending = None
+        self._unconfirmed = None
         self._waiting = None
         self._waiting_write = None
         self._tx.clear()

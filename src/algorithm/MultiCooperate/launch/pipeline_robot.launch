@@ -1,0 +1,26 @@
+<launch>
+  <arg name="robot"/><arg name="node_id"/><arg name="role"/>
+  <arg name="scene_file"/><arg name="catalog_file"/><arg name="mission_file"/>
+  <arg name="execution_file"/><arg name="output_dir"/>
+  <arg name="codec"/><arg name="camera_exposure_ev"/><arg name="vision_min_pixels"/>
+  <arg name="startup_timeout"/><arg name="round_timeout"/>
+  <include file="$(find optical_comm)/launch/robot_comm.launch">
+    <arg name="vehicle_name" value="$(arg robot)"/><arg name="node_id" value="$(arg node_id)"/><arg name="role" value="$(arg role)"/>
+    <arg name="frame_format" value="whole_task"/><arg name="controlled_receiver" value="true"/>
+    <arg name="vision_min_pixels" value="$(arg vision_min_pixels)"/>
+    <arg name="exposure_compensation_ev" value="$(arg camera_exposure_ev)"/>
+    <arg name="profile_file" value="$(find optical_comm)/config/hue.yaml"/><arg name="codec" value="$(arg codec)"/>
+  </include>
+  <include file="$(find multi_cooperate)/launch/robot_execution.launch">
+    <arg name="robot" value="$(arg robot)"/><arg name="scene_file" value="$(arg scene_file)"/>
+    <arg name="execution_file" value="$(arg execution_file)"/><arg name="hold_before_task" value="true"/>
+    <arg name="stop_topic" value="/$(arg robot)/mission/stop"/>
+  </include>
+  <node pkg="multi_cooperate" type="pipeline_node.py" name="pipeline" ns="$(arg robot)" output="screen" required="true">
+    <param name="robot" value="$(arg robot)"/><param name="scene_file" value="$(arg scene_file)"/>
+    <param name="catalog_file" value="$(arg catalog_file)"/><param name="output_dir" value="$(arg output_dir)"/>
+    <param name="mission_file" value="$(arg mission_file)" if="$(eval arg('role') == 'leader')"/>
+    <param name="startup_timeout" type="double" value="$(arg startup_timeout)"/>
+    <param name="round_timeout" type="double" value="$(arg round_timeout)"/>
+  </node>
+</launch>
