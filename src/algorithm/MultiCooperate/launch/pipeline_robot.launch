@@ -14,6 +14,7 @@
     <arg name="auxiliary_config" value="$(arg auxiliary_config)"/>
     <arg name="vision_min_pixels" value="$(arg vision_min_pixels)"/>
     <arg name="exposure_compensation_ev" value="$(arg camera_exposure_ev)"/>
+    <arg name="require_exposure_lock" value="true"/>
     <arg name="profile_file" value="$(find optical_comm)/config/hue.yaml"/><arg name="codec" value="$(arg codec)"/>
   </include>
   <include file="$(find multi_cooperate)/launch/robot_execution.launch">

@@ -84,6 +84,9 @@ if(CATKIN_ENABLE_TESTING)
   add_executable(light_strip_state_test test/light_strip_state_test.cpp)
   target_include_directories(light_strip_state_test PRIVATE include)
   add_test(NAME light_strip_state_test COMMAND light_strip_state_test)
+  add_executable(camera_exposure_lock_test test/camera_exposure_lock_test.cpp)
+  target_include_directories(camera_exposure_lock_test PRIVATE include)
+  add_test(NAME camera_exposure_lock_test COMMAND camera_exposure_lock_test)
 endif()
 
 #Universal simulators with XML parser

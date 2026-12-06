@@ -41,6 +41,9 @@ class OpticalCommNode:
                     or not -12<=self.expected_exposure_ev<=12):
                 raise ValueError("exposure_compensation_ev must be finite EV in [-12,12]")
         self.applied_exposure_ev=None
+        self.require_exposure_lock=rospy.get_param('~require_exposure_lock',False)
+        if type(self.require_exposure_lock) is not bool:raise ValueError('require_exposure_lock must be boolean')
+        self.exposure_locked=False
         self.codec=make_codec(rospy.get_param("~codec","blue_green_2bit"))
         self.timing=Timing(**rospy.get_param("~timing",{}))
         self.turnaround=float(rospy.get_param("~turnaround_symbols",self.timing.guard_symbols+1))*self.timing.period
@@ -92,6 +95,8 @@ class OpticalCommNode:
         self.debug_images=rospy.Publisher("~debug_image",Image,queue_size=1)
         self.image_sub=rospy.Subscriber("/"+self.vehicle+"/rgb/image_color",Image,self._image,queue_size=1,buff_size=2**22)
         self.exposure_sub=rospy.Subscriber("/"+self.vehicle+"/rgb/exposure_compensation_ev",Float64,self._exposure,queue_size=1)
+        self.exposure_lock_sub=(rospy.Subscriber('/'+self.vehicle+'/rgb/exposure_locked',Bool,self._exposure_locked,queue_size=1)
+                                if self.require_exposure_lock else None)
         self.request_sub=rospy.Subscriber("~request",CommRequest,self._request,queue_size=20)
         self.receive_enable_sub=(rospy.Subscriber("~receive_enabled",Bool,self._receive_enabled,queue_size=1)
                                  if self.controlled_receiver else None)
@@ -100,6 +105,7 @@ class OpticalCommNode:
         rospy.loginfo("Optical %s id=%d T=%.3fs preamble=%d guard=%d ACK timeout=%.2fs READ timeout=%.2fs",
                       self.role,self.node_id,self.timing.period,self.timing.preamble_pairs,self.timing.guard_symbols,
                       protocol_cfg.ack_timeout,protocol_cfg.read_timeout)
+        if self.require_exposure_lock:rospy.loginfo('[等待曝光锁定] %s 相机确认后才采集背景并允许通信',self.vehicle)
 
     @property
     def ready(self):
@@ -108,7 +114,8 @@ class OpticalCommNode:
                         abs(self.applied_exposure_ev-self.expected_exposure_ev)<1e-5)
         camera_ready=(not getattr(self,'scene_auxiliary',False) or
                       self._last_image_at is not None and self.clock.now()-self._last_image_at<.5)
-        return (camera_ready and getattr(self,"receiver_enabled",True) and exposure_ready and self.led.ready
+        lock_ready=not getattr(self,'require_exposure_lock',False) or getattr(self,'exposure_locked',False)
+        return (lock_ready and camera_ready and getattr(self,"receiver_enabled",True) and exposure_ready and self.led.ready
                 and self.vision.ready and self.clock.now()>=self._settle_until)
 
     def _aux_request(self,message):
@@ -174,6 +181,14 @@ class OpticalCommNode:
                 self.vision.reset_background()
                 if getattr(self,'start_roi',None):self.start_roi.reset()
 
+    def _exposure_locked(self,message):
+        with self.lock:
+            value=bool(message.data)
+            if value!=self.exposure_locked:
+                self.exposure_locked=value
+                self.vision.reset_background()
+                if getattr(self,'start_roi',None):self.start_roi.reset()
+
     def _publish_event(self,kind,request_id="",peer=0,bits="",detail=""):
         msg=self.EventMessage()
         msg.header.stamp=self.ros.Time.now()
@@ -233,6 +248,9 @@ class OpticalCommNode:
                 if self._last_camera_stamp is not None and stamp<=self._last_camera_stamp:return
                 self._last_camera_stamp=stamp
             self._last_image_at=now;self._image_count+=1
+            if getattr(self,'require_exposure_lock',False) and not self.exposure_locked:
+                self._publish_debug(message,image,now,'EXPOSURE WARMUP (not locked)')
+                return
             elapsed=now-self._image_window_start
             if elapsed>=1.0:
                 self._camera_fps=self._image_count/elapsed
@@ -293,8 +311,13 @@ class OpticalCommNode:
         mask=detector.debug_image if observation is not None else None
         canvas=np.zeros_like(image) if mask is None else mask.copy()
         counts=detector.pixel_counts if observation is not None else {}
+        diagnostics=getattr(detector,'diagnostics',{}) if observation is not None else {}
         lines=[label," ".join("%s:%d"%(k,v) for k,v in counts.items())+" min:%d"%self.vision.min_pixels,
-               "COLOR=counted pixels; GRAY=rejected hue"]
+               'REASON=%s peak=%.2f need=%.2f'%(diagnostics.get('reason','paused'),
+                   diagnostics.get('dominant_fraction',0.),diagnostics.get('dominance_threshold',0.)),
+               'GRAY=hue filtered:%d (not UNKNOWN); BLACK=not selected'%diagnostics.get('rejected_hue_pixels',0)]
+        if getattr(self,'require_exposure_lock',False):
+            lines.append('EXPOSURE=%s EV=%s'%('LOCKED' if self.exposure_locked else 'WARMUP',self.applied_exposure_ev))
         roi=getattr(self,'start_roi',None)
         if observation is not None and roi is not None and self.aux.command.get('purpose')=='start':
             selected=roi.counts(detector.symbol_image)
@@ -350,6 +373,9 @@ class OpticalCommNode:
                 state={"ready":ready,"role":self.role,"node_id":self.node_id,"vehicle":self.vehicle,
                        "scene_auxiliary":self.scene_auxiliary,"ack_without_preamble":self.ack_without_preamble,
                        "auxiliary_detection":getattr(self,'_last_aux_detail',{}),
+                       "vision_diagnostics":getattr(self.vision,'diagnostics',{}),
+                       "exposure_lock_required":getattr(self,'require_exposure_lock',False),
+                       "exposure_locked":getattr(self,'exposure_locked',False),
                        "controlled_receiver":self.controlled_receiver,"receiver_enabled":self.receiver_enabled,
                        "frame_format":self.frame_format,"ack_after_accept":self.ack_after_accept,
                        "state":self.protocol.state,"peer_id":self.protocol.peer_id,

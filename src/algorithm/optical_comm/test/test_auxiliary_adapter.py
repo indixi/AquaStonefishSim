@@ -258,6 +258,19 @@ class AuxiliaryAdapterTest(unittest.TestCase):
         self.assertEqual(node.start_roi.support_pixels,4)
         self.assertEqual(node.aux.command['mode'],'off')
 
+    def test_unlocked_camera_frames_cannot_train_background_or_decode(self):
+        node=self.node();node.require_exposure_lock=True;node.exposure_locked=False
+        node.vision.reset_background()
+        node._image(self.image(color='GREEN'))
+        self.assertEqual(node.vision._count,0)
+        self.assertEqual(len(node.rx.history),0)
+        self.assertFalse(node.ready)
+        node._exposure_locked(NS(data=True))
+        self.monotonic=10.04;self.ros_time=100.04
+        node._image(self.image(100.04,color='OFF'))
+        self.assertEqual(node.vision._count,1)
+        self.assertTrue(node.ready)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -56,6 +56,7 @@ class TaskLaunchTests(unittest.TestCase):
             for robot in root.findall("robot"):
                 camera=robot.find("sensor[@type='camera']")
                 self.assertEqual(float(camera.find("ros_exposure").get("compensation_ev")),-3.0)
+                self.assertEqual(int(camera.find('ros_exposure').get('lock_after_frames')),60)
             with self.assertRaises(ValueError):prepare_communication(*args,exposure_ev=float("nan"))
         import yaml
         view=yaml.safe_load((PACKAGE/"rviz/task_communication.rviz").read_text())
@@ -69,6 +70,7 @@ class TaskLaunchTests(unittest.TestCase):
                 self.assertEqual(include.find("arg[@name='exposure_compensation_ev']").get("value"),"$(arg camera_exposure_ev)")
                 self.assertEqual(include.find("arg[@name='vision_min_pixels']").get("value"),"$(arg vision_min_pixels)")
                 self.assertEqual(include.find("arg[@name='frame_format']").get("value"),"whole_task")
+                self.assertEqual(include.find("arg[@name='require_exposure_lock']").get("value"),'true')
 
     def test_new_launch_has_no_motion_or_truth_nodes(self):
         root=ET.parse(PACKAGE/"launch/task_communication.launch").getroot()

@@ -86,6 +86,6 @@ def prepare_communication(config_dir,mission_file,aquaflow,data_dir,round_id=1,l
         else:
             robot=optical;robot.set("fixed","true");root.append(robot)
         for camera in robot.findall("sensor[@type='camera']"):
-            ET.SubElement(camera,"ros_exposure",compensation_ev=str(float(exposure_ev)))
+            ET.SubElement(camera,"ros_exposure",compensation_ev=str(float(exposure_ev)),lock_after_frames='60')
     ET.ElementTree(root).write(output,encoding="utf-8",xml_declaration=True)
     return catalog["catalog_id"]

@@ -27,6 +27,7 @@
 #include "stonefish_ros/ROSSimulationManager.h"
 #include "stonefish_ros/ROSInterface.h"
 #include "stonefish_ros/ROSLightController.h"
+#include "stonefish_ros/CameraExposureLock.h"
 #include <cmath>
 
 #include <Stonefish/core/Robot.h>
@@ -599,6 +600,7 @@ Sensor* ROSScenarioParser::ParseSensor(XMLElement* element, const std::string& n
 
         XMLElement* exposure = nullptr;
         double compensationEV = 0.0;
+        int lockAfterFrames = 0;
         if(sens->getType() == SensorType::VISION
             && ((VisionSensor*)sens)->getVisionSensorType() == VisionSensorType::COLOR_CAMERA)
         {
@@ -611,6 +613,22 @@ Sensor* ROSScenarioParser::ParseSensor(XMLElement* element, const std::string& n
                 ROS_ERROR("Scenario parser: Camera '%s': ros_exposure compensation_ev must be finite and in [-12, 12].", sensorName.c_str());
                 delete sens;
                 return nullptr;
+            }
+            if(exposure != nullptr && exposure->Attribute("lock_after_frames") != nullptr)
+            {
+                if(exposure->QueryIntAttribute("lock_after_frames", &lockAfterFrames) != XML_SUCCESS
+                    || lockAfterFrames < 1 || lockAfterFrames > 600)
+                {
+                    ROS_ERROR("Camera '%s': lock_after_frames must be an integer in [1, 600].", sensorName.c_str());
+                    delete sens;
+                    return nullptr;
+                }
+                if(!sf::HasAutomaticExposure<ColorCamera>::value)
+                {
+                    ROS_ERROR("Camera '%s': exposure lock unsupported. Rebuild/install the patched Stonefish engine and rebuild stonefish_ros.", sensorName.c_str());
+                    delete sens;
+                    return nullptr;
+                }
             }
         }
 
@@ -750,8 +768,13 @@ Sensor* ROSScenarioParser::ParseSensor(XMLElement* element, const std::string& n
                         if(exposure != nullptr)
                         {
                             ros::Publisher exposurePub = nh.advertise<std_msgs::Float64>(topicStr + "/exposure_compensation_ev", 1, true);
+                            ros::Publisher exposureLockedPub = nh.advertise<std_msgs::Bool>(topicStr + "/exposure_locked", 1, true);
                             pubs[sensorName + "/exposure_compensation_ev"] = exposurePub;
-                            cam->InstallNewDataHandler([sim, compensationEV, exposurePub, applied = false](ColorCamera* camera) mutable
+                            pubs[sensorName + "/exposure_locked"] = exposureLockedPub;
+                            std_msgs::Bool initialLock; initialLock.data = false;
+                            exposureLockedPub.publish(initialLock);
+                            cam->InstallNewDataHandler([sim, compensationEV, exposurePub, exposureLockedPub, lockAfterFrames,
+                                exposureLock = sf::CameraExposureLock(static_cast<unsigned int>(lockAfterFrames)), applied = false](ColorCamera* camera) mutable
                             {
                                 if(!applied)
                                 {
@@ -763,6 +786,26 @@ Sensor* ROSScenarioParser::ParseSensor(XMLElement* element, const std::string& n
                                     exposurePub.publish(effectiveExposure);
                                     applied = true;
                                     return;
+                                }
+                                if(lockAfterFrames > 0)
+                                {
+                                    const auto status = exposureLock.step(*camera);
+                                    if(status == sf::CameraExposureLock::Warming)
+                                        return;
+                                    if(status == sf::CameraExposureLock::Failed)
+                                    {
+                                        std_msgs::Bool state; state.data = false;
+                                        exposureLockedPub.publish(state);
+                                        ROS_ERROR_THROTTLE(5.0, "Camera '%s': exposure lock failed or was lost; image publication paused.", camera->getName().c_str());
+                                        return;
+                                    }
+                                    if(status == sf::CameraExposureLock::LockedNow)
+                                    {
+                                        std_msgs::Bool state; state.data = true;
+                                        exposureLockedPub.publish(state);
+                                        ROS_INFO("[曝光已锁定] %s warmup_frames=%d compensation_ev=%.2f", camera->getName().c_str(), lockAfterFrames, compensationEV);
+                                        return;
+                                    }
                                 }
                                 sim->ColorCameraImageReady(camera);
                             });

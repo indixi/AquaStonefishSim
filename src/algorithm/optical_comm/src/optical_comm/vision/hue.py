@@ -62,6 +62,11 @@ class HueClassifier:
         self.debug_image = None
         self.symbol_image = None  # 0=rejected/OFF, 1=accepted BLUE, 2=accepted GREEN
         self.pixel_counts = {symbol:0 for symbol in self.centers}
+        self.diagnostics = self._empty_diagnostics('background_calibration')
+
+    def _empty_diagnostics(self,reason):
+        return dict(reason=reason,candidate_pixels=0,rejected_hue_pixels=0,accepted_pixels=0,
+                    dominant_fraction=0.,dominance_threshold=self.dominance,min_pixels=self.min_pixels)
 
     def _match_hues(self, pixels, span):
         """Return nearest configured colors and the shared hue acceptance mask."""
@@ -89,6 +94,7 @@ class HueClassifier:
         self.debug_image = np.zeros_like(array)
         self.symbol_image = np.zeros(array.shape[:2],dtype=np.uint8)
         self.pixel_counts = {symbol:0 for symbol in self.centers}
+        self.diagnostics = self._empty_diagnostics('background_calibration')
         maximum = value.max(axis=2)
         delta = maximum - value.min(axis=2)
         saturation = delta / np.maximum(maximum, 1)
@@ -111,6 +117,7 @@ class HueClassifier:
 
         changed = np.abs(value - self._background).max(axis=2)
         candidate = (changed >= self.minimum_change) & valid_light
+        self.diagnostics.update(reason='no_changed_valid_pixels',candidate_pixels=int(candidate.sum()))
         if not candidate.any():
             return Observation("OFF", 1)
 
@@ -132,13 +139,18 @@ class HueClassifier:
             display[accepted & (nearest==index)] = tuple(round(c*255) for c in rgb[::-1])
         self.debug_image[candidate] = display
         total = int(counts.sum())
+        self.diagnostics.update(accepted_pixels=total,rejected_hue_pixels=len(pixels)-total)
         blue = int(counts[symbols.index("BLUE")]) if "BLUE" in symbols else 0
         green = int(counts[symbols.index("GREEN")]) if "GREEN" in symbols else 0
         if total < self.min_pixels:
+            self.diagnostics['reason']='insufficient_color_pixels'
             return Observation("OFF", 1, 0, blue, green)
         winner = int(counts.argmax())
         fraction = float(counts[winner]) / total
+        self.diagnostics['dominant_fraction']=fraction
         if fraction < self.dominance:
+            self.diagnostics['reason']='mixed_colors'
             return Observation("UNKNOWN", 0, 0, blue, green)
+        self.diagnostics['reason']='dominant_color'
         feature = float(np.median(maximum[candidate][accepted & (nearest == winner)]))
         return Observation(symbols[winner], fraction, feature, blue, green)

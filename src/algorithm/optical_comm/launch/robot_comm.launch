@@ -4,6 +4,7 @@
   <arg name="node_id"/>
   <arg name="role"/>
   <arg name="exposure_compensation_ev" default=""/>
+  <arg name="require_exposure_lock" default="false"/>
   <arg name="profile_file" default=""/>
   <arg name="codec" default=""/>
   <arg name="vision_min_pixels" default=""/>
@@ -25,6 +26,7 @@
     <param name="vehicle_name" value="$(arg vehicle_name)"/>
     <param name="frame_format" value="$(arg frame_format)"/>
     <param name="controlled_receiver" type="bool" value="$(arg controlled_receiver)"/>
+    <param name="require_exposure_lock" type="bool" value="$(arg require_exposure_lock)"/>
     <param name="scene_auxiliary" type="bool" value="$(arg scene_auxiliary)"/>
     <param name="ack_without_preamble" type="bool" value="$(arg ack_without_preamble)"/>
     <param name="protocol/app_timeout" value="30.0" type="double" if="$(eval arg('frame_format') == 'whole_task')"/>
