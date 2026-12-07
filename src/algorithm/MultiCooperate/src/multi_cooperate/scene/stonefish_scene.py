@@ -6,6 +6,9 @@ import xml.etree.ElementTree as ET
 def build_preview(scene, aquaflow_path, output, dynamic=False):
     package = Path(aquaflow_path).resolve()
     root = ET.parse(package / "scenarios/Rock_SeaUrchin2.scn").getroot()
+    # MultiCooperate experiments use one reproducible water setting, including
+    # cached-scene restarts. Do not change the shared aquaflow template.
+    root.find("environment/ocean/water").set("jerlov", "0.25")
     for child in list(root.findall("include")):
         root.remove(child)
     materials = root.find("materials")

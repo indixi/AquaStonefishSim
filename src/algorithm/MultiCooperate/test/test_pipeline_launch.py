@@ -15,8 +15,27 @@ def arguments(element):
 
 class PipelineLaunchTests(unittest.TestCase):
     def setUp(self):
-        self.root=ET.parse(PACKAGE/"launch/pipeline.launch").getroot()
+        self.root=ET.parse(PACKAGE/"launch/pipeline_runtime.launch").getroot()
         self.robot=ET.parse(PACKAGE/"launch/pipeline_robot.launch").getroot()
+
+    def test_public_entry_owns_runtime_and_forwards_all_arguments_as_strings(self):
+        wrapper=ET.parse(PACKAGE/"launch/pipeline.launch").getroot()
+        self.assertEqual(wrapper.findall("include"),[])
+        self.assertEqual(len(wrapper.findall("node")),1)
+        supervisor=wrapper.find("node[@type='pipeline_supervisor.py']")
+        self.assertIsNotNone(supervisor)
+        self.assertEqual(supervisor.get("required"),"true")
+        self.assertEqual(supervisor.find("param[@name='runtime_launch']").get("value"),
+                         "$(find multi_cooperate)/launch/pipeline_runtime.launch")
+        runtime_args={a.get('name'):a.get('default') for a in self.root.findall('arg') if a.get('default') is not None}
+        self.assertEqual({a.get('name'):a.get('default') for a in wrapper.findall('arg')},runtime_args)
+        forwarded={p.get('name').split('/',1)[1]:p for p in supervisor.findall('param')
+                   if p.get('name').startswith('launch_arguments/')}
+        self.assertEqual(set(forwarded),set(runtime_args))
+        for name,param in forwarded.items():
+            self.assertEqual(param.get('value'),'$(arg '+name+')')
+            self.assertEqual(param.get('type'),'str')
+        self.assertIn('scripts/pipeline_supervisor.py',(PACKAGE/'CMakeLists.txt').read_text())
 
     def test_three_local_pipeline_nodes_replace_the_old_coordinators(self):
         includes=self.root.findall("include[@file='$(find multi_cooperate)/launch/pipeline_robot.launch']")

@@ -10,6 +10,23 @@ PACKAGE=Path(__file__).resolve().parents[1]
 AQUAFLOW=PACKAGE.parents[1]/"aquaflow_stonefish"
 
 class TaskLaunchTests(unittest.TestCase):
+    def test_fixed_water_is_reapplied_without_resampling_cached_trial(self):
+        with tempfile.TemporaryDirectory() as d:
+            args=(PACKAGE/"config/communication",PACKAGE/"config/mission.yaml",AQUAFLOW,d)
+            for dynamic in (False, True):
+                prepare_communication(*args,dynamic=dynamic)
+                p=Path(d)/"task_communication.scn"
+                root=ET.parse(p).getroot()
+                self.assertEqual(root.find("environment/ocean/water").get("jerlov"),"0.25")
+                preserved={name:(Path(d)/name).read_bytes() for name in
+                           ("shared_scene.json","task_catalog.json","trial.json") if (Path(d)/name).exists()}
+                root.find("environment/ocean/water").set("jerlov","0.9")
+                ET.ElementTree(root).write(p)
+                prepare_communication(*args,dynamic=dynamic,trial_seed=999)
+                self.assertEqual(ET.parse(p).find("environment/ocean/water").get("jerlov"),"0.25")
+                for name,contents in preserved.items():
+                    self.assertEqual((Path(d)/name).read_bytes(),contents)
+
     def test_first_prepare_reuse_and_fixed_optical_hardware(self):
         with tempfile.TemporaryDirectory() as d:
             args=(PACKAGE/"config/mission",PACKAGE/"config/mission.yaml",AQUAFLOW,d)
