@@ -1,8 +1,9 @@
 <launch>
   <arg name="data_dir"/>
+  <arg name="output_dir" default="$(find multi_cooperate)/generated/communication_diagnostics"/>
   <rosparam command="load" file="$(find multi_cooperate)/config/communication/diagnostics.yaml"
             ns="/multi_cooperate/communication_diagnostics"/>
   <node pkg="multi_cooperate" type="communication_diagnostics.py" name="communication_diagnostics" output="screen">
-    <param name="output_dir" value="$(arg data_dir)/communication_diagnostics"/>
+    <param name="output_dir" value="$(arg output_dir)"/>
   </node>
 </launch>

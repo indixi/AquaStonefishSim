@@ -11,7 +11,7 @@ symbols:
 hue_vision:
   background_frames: 8
   # Shared by all task/pipeline cameras; launch files do not override this.
-  min_pixels: 40
+  min_pixels: 2000
   minimum_change: 15
   minimum_value: 80
   minimum_saturation: 0.35
