@@ -86,6 +86,10 @@ def prepare_communication(config_dir,mission_file,aquaflow,data_dir,round_id=1,l
         else:
             robot=optical;robot.set("fixed","true");root.append(robot)
         for camera in robot.findall("sensor[@type='camera']"):
-            ET.SubElement(camera,"ros_exposure",compensation_ev=str(float(exposure_ev)),lock_after_frames='60')
+            # Exposure starts at 1.0 and only converges 10% per render. Sixty
+            # frames can freeze the startup transient above tonemap's clamp.
+            # 180 frames reduce that initial bias below 0.02% even at the
+            # smallest target exposure in the engine's luminance histogram.
+            ET.SubElement(camera,"ros_exposure",compensation_ev=str(float(exposure_ev)),lock_after_frames='180')
     ET.ElementTree(root).write(output,encoding="utf-8",xml_declaration=True)
     return catalog["catalog_id"]

@@ -80,6 +80,7 @@ class Receiver:
         self.codec,self.frames,self.timing=codec,frames,timing
         self.errors=0;self.last_error="";self.last_error_detail={}
         self.sync_candidates_seen=0;self.sync_rejections=0;self.frames_received=0
+        self.last_sync_rejection={}
         self._ack_peer=None
         self._ack_first_blue=None
         self.ack_off_edges=0;self.ack_header_edges=0;self.ack_edge_rejections=0
@@ -214,9 +215,24 @@ class Receiver:
                 if now<anchor+(preamble-.15)*period:continue
                 # Paper IV-C: off slots require non-sync observations, allowing
                 # other colors/UNKNOWN from ambient light; validate every slot.
-                good=all(self._preamble_slot(anchor+(i+self.timing.edge_margin)*period,
-                                            anchor+(i+1-self.timing.edge_margin)*period,i%2==0)
-                         for i in range(preamble))
+                good=True
+                for i in range(preamble):
+                    start=anchor+(i+self.timing.edge_margin)*period
+                    end=anchor+(i+1-self.timing.edge_margin)*period
+                    sync=i%2==0
+                    if self._preamble_slot(start,end,sync):continue
+                    good=False
+                    samples=[(s,c) for t,s,c in self.history if start<=t<=end]
+                    matching=sum((s==self.codec.sync_symbol and c>=self.timing.confidence)==sync
+                                 for s,c in samples)
+                    self.last_sync_rejection=dict(
+                        slot_index=i,expected=self.codec.sync_symbol if sync else 'NON_SYNC',
+                        samples=len(samples),required_samples=self.timing.min_samples,
+                        counts=dict(Counter(s for s,c in samples)),
+                        confident_counts=dict(Counter(s for s,c in samples if c>=self.timing.confidence)),
+                        matching_fraction=matching/max(1,len(samples)),vote_fraction=self.timing.vote_fraction,
+                        reason='insufficient_samples' if len(samples)<self.timing.min_samples else 'pattern_mismatch')
+                    break
                 self.candidates.remove(anchor)
                 if good:
                     self.body_start=anchor+preamble*period;self.candidates=[]

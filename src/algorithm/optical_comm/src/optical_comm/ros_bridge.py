@@ -385,6 +385,7 @@ class OpticalCommNode:
                        "rx_pending_sync":len(self.rx.candidates),"rx_last_error":self.rx.last_error,
                        "rx_last_error_detail":self.rx.last_error_detail,
                        "sync_candidates_seen":self.rx.sync_candidates_seen,"sync_rejections":self.rx.sync_rejections,
+                       "sync_last_rejection":self.rx.last_sync_rejection,
                        "frames_received":self.rx.frames_received,
                        "vision_mode":self.vision_mode,"vision_min_pixels":self.vision.min_pixels,
                        "vision_high_thresholds":getattr(self.vision,"high_thresholds",{}),

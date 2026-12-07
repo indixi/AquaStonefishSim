@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from optical_comm.codecs import BlueGreen2BitCodec,BlueLevel1BitCodec
+from optical_comm.codecs import BlueGreen2BitCodec,BlueLevel1BitCodec,Hue1BitCodec
 from optical_comm.protocol.frame import Frame,Kind,FrameCodec
 from optical_comm.physical.link import Timing,Transmitter,Receiver
 from optical_comm.vision.color_brightness import ColorBrightnessClassifier
@@ -14,6 +14,31 @@ def image(symbol):
     return value
 
 class PhysicalTest(unittest.TestCase):
+    def test_sync_rejection_reports_blue_in_the_off_slot(self):
+        rx=Receiver(Hue1BitCodec(),FrameCodec(),Timing())
+        for i in range(110):
+            rx.observe(i*.01,'OFF' if i<20 else 'BLUE',1.0)
+        detail=rx.last_sync_rejection
+        self.assertEqual(detail['slot_index'],1)
+        self.assertEqual(detail['expected'],'NON_SYNC')
+        self.assertEqual(detail['reason'],'pattern_mismatch')
+        self.assertEqual(detail['matching_fraction'],0)
+        self.assertGreaterEqual(detail['counts']['BLUE'],2)
+        self.assertEqual(rx.frames_received,0)
+        self.assertEqual(rx.errors,0)
+        rx.reset()
+        self.assertEqual(rx.last_sync_rejection,detail)
+
+    def test_sync_rejection_reports_insufficient_camera_samples(self):
+        rx=Receiver(Hue1BitCodec(),FrameCodec(),Timing())
+        for t,symbol in ((0,'OFF'),(.2,'BLUE'),(.99,'OFF')):
+            rx.observe(t,symbol,1.0)
+        detail=rx.last_sync_rejection
+        self.assertEqual(detail['slot_index'],0)
+        self.assertEqual(detail['expected'],'BLUE')
+        self.assertEqual(detail['reason'],'insufficient_samples')
+        self.assertEqual(detail['samples'],1)
+
     def test_waveform_is_guard_preamble_data_guard(self):
         codec=BlueGreen2BitCodec();frames=FrameCodec()
         for pairs,guard in ((2,1),(3,2)):

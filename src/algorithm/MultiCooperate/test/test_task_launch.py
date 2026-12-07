@@ -56,7 +56,17 @@ class TaskLaunchTests(unittest.TestCase):
             for robot in root.findall("robot"):
                 camera=robot.find("sensor[@type='camera']")
                 self.assertEqual(float(camera.find("ros_exposure").get("compensation_ev")),-3.0)
-                self.assertEqual(int(camera.find('ros_exposure').get('lock_after_frames')),60)
+                warmup=int(camera.find('ros_exposure').get('lock_after_frames'))
+                # Engine exposure starts at 1 and adapts by 0.1 per rendered
+                # image. Check the startup bias at the darkest exposure target
+                # represented by its [-1, 11] log-luminance histogram, rather
+                # than freezing the initial transient behind tonemap's clamp.
+                target=1.0/(1.2*8.0*2.0**11)
+                exposure=1.0
+                for _ in range(warmup+1):  # includes initial EV-setting frame
+                    exposure+=(target-exposure)*0.1
+                self.assertLess(abs(exposure-target)/target,0.01,
+                                'exposure locked before startup bias settled')
             with self.assertRaises(ValueError):prepare_communication(*args,exposure_ev=float("nan"))
         import yaml
         view=yaml.safe_load((PACKAGE/"rviz/task_communication.rviz").read_text())
