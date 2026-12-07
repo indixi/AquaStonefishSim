@@ -1,7 +1,7 @@
 timing:
-  # Symbol period in seconds. Keep period >= 6 / actual camera fps
-  # (30 fps -> 0.2 s) so each slot's middle window still holds 3-4 images.
-  period: 0.2
+  # Symbol period in seconds. The 60% voting window is now 180 ms.
+  # More margin for measured camera cadence drops; validate with actual frames.
+  period: 0.3
   # OFF symbols before and after every frame.
   guard_symbols: 1
   # (sync, OFF) pairs after the leading guard. Raise to 3 if sync is unreliable.
