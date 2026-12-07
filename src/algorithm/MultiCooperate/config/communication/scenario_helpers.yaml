@@ -14,6 +14,6 @@ signals:
   sync_settle_seconds: 0.25
   sync_clear_timeout: 5.0
 presence:
-  min_pixels: 4
+  min_pixels: 1000
   dual_min_fraction: 0.30
   single_min_fraction: 0.70
