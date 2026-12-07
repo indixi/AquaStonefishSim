@@ -1,0 +1,6 @@
+# Passive diagnostics only. Does not change recognition or timing thresholds.
+enabled: true
+image_hz: 5.0          # paired RAW + exact processed mask; scalar decisions retain every frame
+live_seconds: 20.0
+live_hz: 2.0
+queue_size: 20000

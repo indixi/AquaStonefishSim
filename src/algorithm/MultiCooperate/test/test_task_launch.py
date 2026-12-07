@@ -77,7 +77,8 @@ class TaskLaunchTests(unittest.TestCase):
         import yaml
         view=yaml.safe_load((PACKAGE/"rviz/task_communication.rviz").read_text())
         images=[v for v in view["Visualization Manager"]["Displays"] if v["Class"]=="rviz/Image"]
-        self.assertEqual({v["Image Topic"] for v in images},{"/"+n+"/optical_comm/debug_image" for n in ("leader","follower_1","follower_2")})
+        self.assertEqual({v["Image Topic"] for v in images},{"/"+n+"/optical_comm/debug_image" for n in ("leader","follower_1","follower_2")} |
+                         {'/multi_cooperate/communication_diagnostics/timeline'})
         self.assertTrue(all(v["Enabled"] for v in images))
         launch=ET.parse(PACKAGE/"launch/task_communication.launch").getroot()
         self.assertIn("task_communication.rviz",launch.find("node[@pkg='rviz']").get("args"))

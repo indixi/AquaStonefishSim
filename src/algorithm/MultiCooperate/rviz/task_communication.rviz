@@ -10,6 +10,12 @@ Visualization Manager:
     Fixed Frame: world_ned
     Frame Rate: 30
   Displays:
+  - Class: rviz/Image
+    Name: 00 Communication timeline - planned applied detected
+    Enabled: true
+    Image Topic: /multi_cooperate/communication_diagnostics/timeline
+    Queue Size: 1
+    Transport Hint: raw
   - Class: rviz/MarkerArray
     Name: Scene regions probabilities rendezvous
     Enabled: true

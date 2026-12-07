@@ -8,6 +8,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include <cstdint>
 
 namespace sf
 {
@@ -33,11 +34,17 @@ private:
         std::vector<Lamp> lamps;
         ros::Subscriber subscriber;
         ros::Publisher appearanceSupported;
+        ros::Publisher appliedState;
+        std::string lastApplied;
+        double lastPublished = -1;
+        double commandReceived = 0;
+        std::uint64_t appliedSequence = 0;
     };
     void Receive(const stonefish_ros::LightStripCommandConstPtr& msg,
                  const std::string& topic);
 
     ros::NodeHandle node;
+    std::string instanceId;
     std::mutex mutex;
     std::map<std::string, Group> groups;
     double elapsed = 0;

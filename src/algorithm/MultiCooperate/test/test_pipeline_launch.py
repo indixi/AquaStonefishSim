@@ -21,7 +21,8 @@ class PipelineLaunchTests(unittest.TestCase):
 
     def test_public_entry_owns_runtime_and_forwards_all_arguments_as_strings(self):
         wrapper=ET.parse(PACKAGE/"launch/pipeline.launch").getroot()
-        self.assertEqual(len(wrapper.findall("include")),4)
+        self.assertEqual(len(wrapper.findall("include")),5)
+        self.assertIsNotNone(wrapper.find("include[@file='$(find multi_cooperate)/launch/communication_diagnostics.launch']"))
         self.assertEqual(len(wrapper.findall("node")),4)
         supervisor=wrapper.find("node[@type='pipeline_supervisor.py']")
         self.assertIsNotNone(supervisor)
@@ -142,7 +143,8 @@ class PipelineLaunchTests(unittest.TestCase):
         displays=yaml.safe_load((PACKAGE/"rviz/pipeline.rviz").read_text())["Visualization Manager"]["Displays"]
         images=[d for d in displays if d["Class"]=="rviz/Image"]
         paths=[d for d in displays if d["Class"]=="rviz/Path"]
-        self.assertEqual({d["Image Topic"] for d in images},{"/"+n+"/optical_comm/debug_image" for n in NAMES})
+        self.assertEqual({d["Image Topic"] for d in images},{"/"+n+"/optical_comm/debug_image" for n in NAMES} |
+                         {'/multi_cooperate/communication_diagnostics/timeline'})
         self.assertEqual({d["Topic"] for d in paths},{"/"+n+"/planning/actual" for n in NAMES})
         self.assertTrue(all(d["Enabled"] for d in images+paths))
         cmake=(PACKAGE/"CMakeLists.txt").read_text()

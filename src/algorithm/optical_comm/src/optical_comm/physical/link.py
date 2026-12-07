@@ -17,6 +17,13 @@ import math
 from optical_comm.codecs.base import OFF,UNKNOWN,Hue1BitCodec
 from optical_comm.protocol.frame import FrameError,Kind,MAX_ADDRESS
 
+def _trace(owner, kind, **data):
+    """Optional, read-only observer; diagnostics must never break the link."""
+    callback = getattr(owner, 'trace', None)
+    if callback:
+        try: callback(kind, **data)
+        except Exception: pass
+
 @dataclass(frozen=True)
 class Timing:
     period: float = .2
@@ -43,6 +50,7 @@ class Transmitter:
         self.codec,self.frames,self.timing=codec,frames,timing
         self.ack_without_preamble=ack_without_preamble
         self.busy=False;self._frame=None;self._last_time=None
+        self.frame_number=0
 
     def _preamble(self,frame):
         if self.ack_without_preamble and frame.kind==Kind.ACK:return ()
@@ -57,6 +65,12 @@ class Transmitter:
         data=self.codec.encode(self.frames.encode(frame))
         self._states=(OFF,)*self.timing.guard_symbols+self._preamble(frame)+data+(OFF,)*self.timing.guard_symbols
         self._frame=frame;self._start=now;self._last_time=None;self.busy=True
+        self._trace_index=None
+        self.frame_number+=1
+        _trace(self, 'tx_plan', mono=now, frame_kind=frame.kind.name, address=frame.address,
+               frame_number=self.frame_number,
+               bits=self.frames.encode(frame), payload=frame.bits, symbols=list(self._states),
+               period=self.timing.period, duration=self.duration(frame))
 
     def step(self,now):
         if not self.busy:return OFF,None
@@ -69,10 +83,17 @@ class Transmitter:
         index=int((now-self._start)/self.timing.period)
         if index>=len(self._states):
             frame=self._frame;self.busy=False;self._frame=None
+            _trace(self, 'tx_end', mono=now, symbol='OFF')
             return OFF,frame
+        if index!=self._trace_index:
+            _trace(self, 'tx_symbol', mono=now, symbol_index=index, symbol=self._states[index],
+                   frame_number=self.frame_number,
+                   planned_mono=self._start+index*self.timing.period)
+            self._trace_index=index
         return self._states[index],None
 
     def abort(self):
+        if self.busy: _trace(self, 'tx_abort', mono=self._last_time or self._start)
         self.busy=False;self._frame=None
 
 class Receiver:
@@ -139,6 +160,8 @@ class Receiver:
     def _error(self,detail,context=None):
         self.errors+=1;self.last_error=detail
         self.last_error_detail=context if context is not None else {"symbol_index":self.index}
+        _trace(self, 'rx_error', mono=getattr(self, '_trace_now', None), error=detail,
+               symbol_index=self.index, bits=self.bits, detail=self.last_error_detail)
         self.reset()
 
     def _window_diagnostics(self,start,end):
@@ -171,6 +194,7 @@ class Receiver:
             end=anchor-self.timing.edge_margin*period
             if fresh and self._vote(start,end,(OFF,))==OFF:
                 self.body_start=anchor;self.ack_last_method='off_transition';self.ack_last_rejection=''
+                _trace(self, 'rx_anchor', mono=now, body_start=anchor, method=self.ack_last_method, peer=self._ack_peer)
             else:
                 self.ack_edge_rejections+=1;self.ack_last_rejection='OFF guard missing or edge stale'
         elif symbol=='BLUE' and self._last_symbol=='GREEN':
@@ -181,11 +205,13 @@ class Receiver:
                                              self.codec.data_symbols)=='GREEN' for i in range(self._ack_first_blue))
             if reliable:
                 self.body_start=anchor;self.ack_last_method='header_transition';self.ack_last_rejection=''
+                _trace(self, 'rx_anchor', mono=now, body_start=anchor, method=self.ack_last_method, peer=self._ack_peer)
             else:
                 self.ack_edge_rejections+=1;self.ack_last_rejection='ACK header history missing or edge stale'
         self._last_symbol=symbol;self._last_time=now
 
     def observe(self,now,symbol,confidence=1.0):
+        self._trace_now=now
         if not math.isfinite(now) or not math.isfinite(confidence):
             return None
         # Project semantics: UNKNOWN means OFF, even when the classifier has
@@ -209,17 +235,26 @@ class Receiver:
                 if symbol==self.codec.sync_symbol and self._last_symbol is not None and self._last_symbol!=self.codec.sync_symbol:
                     self.candidates.append((now+self._last_time)*.5)
                     self.sync_candidates_seen+=1
+                    _trace(self, 'sync_candidate', mono=now, anchor=self.candidates[-1])
                 self._last_symbol=symbol;self._last_time=now
             for anchor in list(self.candidates):
                 if now<anchor+(preamble-.15)*period:continue
                 # Paper IV-C: off slots require non-sync observations, allowing
                 # other colors/UNKNOWN from ambient light; validate every slot.
-                good=all(self._preamble_slot(anchor+(i+self.timing.edge_margin)*period,
-                                            anchor+(i+1-self.timing.edge_margin)*period,i%2==0)
-                         for i in range(preamble))
+                good=True
+                for i in range(preamble):
+                    a=anchor+(i+self.timing.edge_margin)*period
+                    b=anchor+(i+1-self.timing.edge_margin)*period
+                    matched=self._preamble_slot(a,b,i%2==0)
+                    _trace(self, 'sync_window', mono=now, anchor=anchor, slot_index=i,
+                           expected=self.codec.sync_symbol if i%2==0 else 'NON_SYNC',
+                           start=a, end=b, matched=matched,
+                           samples=[list(s) for s in self.history if a<=s[0]<=b])
+                    if not matched: good=False;break
                 self.candidates.remove(anchor)
                 if good:
                     self.body_start=anchor+preamble*period;self.candidates=[]
+                    _trace(self, 'rx_anchor', mono=now, body_start=self.body_start, method='preamble')
                     break
                 self.sync_rejections+=1
             if self.body_start is None:
@@ -230,6 +265,11 @@ class Receiver:
             start=self.body_start+(self.index+self.timing.edge_margin)*period
             end=self.body_start+(self.index+1-self.timing.edge_margin)*period
             picked=self._vote(start,end,self.codec.data_symbols)
+            diagnostics=self._window_diagnostics(start,end)
+            if picked is not None:diagnostics['reason']='accepted'
+            _trace(self, 'rx_window', mono=now, start=start, end=end, symbol_index=self.index,
+                   picked=picked, samples=[list(s) for s in self.history if start<=s[0]<=end],
+                   detail=diagnostics)
             if picked is None:
                 self._error("unreliable symbol window",self._window_diagnostics(start,end));return None
             self.bits+=self.codec.decode((picked,));self.index+=1
@@ -252,6 +292,8 @@ class Receiver:
                         if frame.address!=self._ack_peer:
                             raise FrameError("unexpected ACK address")
                     self.frames_received+=1
+                    _trace(self, 'rx_frame', mono=now, frame_kind=frame.kind.name,
+                           address=frame.address, bits=self.bits[:self.expected], payload=frame.bits, crc_ok=True)
                     self.reset();return frame
             except ValueError as error:
                 self._error(str(error));return None

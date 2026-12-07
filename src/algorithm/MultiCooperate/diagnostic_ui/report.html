@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>三机器人通信诊断回放</title>
+<style>
+:root{color-scheme:dark;font:14px system-ui;background:#101722;color:#e3eaf5}body{margin:24px auto;max-width:1600px;padding:0 20px}h1{font-size:25px;margin-bottom:8px}p{color:#aebed2;line-height:1.6}.bar{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin:18px 0}button,select,input{background:#202d40;color:#e3eaf5;border:1px solid #42516a;border-radius:6px;padding:7px}button{cursor:pointer}.panel{background:#172130;border:1px solid #2e4058;border-radius:10px;padding:14px;margin:14px 0}canvas{width:100%;cursor:crosshair}#pan{flex:1;min-width:200px}#details{white-space:pre-wrap;word-break:break-word;max-height:440px;overflow:auto;font:12px ui-monospace,monospace}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}img{max-width:100%}#errors{max-height:230px;overflow:auto}#errors button{display:block;margin:4px 0;width:100%;text-align:left}.legend{display:flex;gap:18px;flex-wrap:wrap}.legend span:before{content:'■ ';color:var(--c)}small{color:#9caec7}#status{color:#ffbd69}@media(max-width:900px){.grid{grid-template-columns:1fr}}
+</style>
+<h1>三机器人 · 光通信诊断回放</h1>
+<p>上方比较计划符号、发灯命令与渲染线程已应用的灯光；下方查看各机器人逐帧识别、归一化结果及解码窗口。空白表示没有记录，不能当作 OFF。实际应用仍不等于相机一定能看到灯。</p>
+<div class="bar"><label>载入本目录的 events.jsonl <input id="file" type="file" accept=".jsonl,.json"></label><label>会话 <select id="session"><option value="all">全部</option></select><button id="config">查看配置快照</button></div>
+<div class="legend"><span style="--c:#398bff">BLUE / 0</span><span style="--c:#36d18b">GREEN / 1</span><span style="--c:#465164">OFF</span><span style="--c:#ffb454">UNKNOWN</span><span style="--c:#a68de0">暂停接收</span><span style="--c:#ff5c72">窗口拒绝</span></div>
+<div class="bar"><label>窗口秒数 <input id="seconds" type="number" min="0.2" max="3600" step="0.2" value="20"></label><button id="prev">←</button><input id="pan" type="range" min="0" max="10000" value="0"><button id="next">→</button><span id="range"></span></div>
+<div id="status">等待加载记录。无需联网或启动服务器。</div>
+<div class="panel"><canvas id="chart" width="1500" height="900"></canvas></div>
+<div class="grid"><div class="panel"><b>拒绝 / 重试 / 接收完成（点击跳转）</b><div id="errors"></div></div><div class="panel"><b>所选时间附近的原始图像与处理掩膜</b><p id="photoNote">每帧统计全部保存；图片按配置采样保存，默认 5 Hz。图片与事件的时间差会明确显示。</p><img id="photo" alt="选择事件后显示对应机器人附近的图像"></div></div>
+<div class="panel"><b>事件详情 / 窗口采样 / 位序号（点击时间线色块）</b><pre id="details">相机行按图像 header 时间放置；解码窗口按接收进程的单调时钟映射到 ROS 时间。没有自动对齐或修正时间偏差。应用层无源时间戳的状态单独保留为采集到达时间。</pre></div>
+<script>
+'use strict';
+const $=s=>document.getElementById(s), robots=['leader','follower_1','follower_2'];
+const rows=[...robots.map(r=>r+' / planned'),...robots.map(r=>r+' / commanded'),...robots.flatMap(r=>['left','right'].map(s=>r+' / applied '+s)),...robots.flatMap(r=>['camera','normalized','decode','state'].map(s=>r+' / '+s))];
+const palette={BLUE:'#398bff',BLUE_CYAN:'#39baff',CYAN_GREEN:'#36d1a7',GREEN:'#36d18b',OFF:'#465164',UNKNOWN:'#ffb454',ERROR:'#ff5c72',TX_PAUSED:'#a68de0',RX_DISABLED:'#716584',SETTLING:'#716584',BACKGROUND:'#716584'};
+const c=$('chart'),ctx=c.getContext('2d'), left=245,top=38,step=31;
+c.height=top+rows.length*step+30;
+let events=[],blocks=[],images=[],sessions=[],min=0,max=1,start=0,span=20,sessionStart=-Infinity,sessionEnd=Infinity,hits=[];
+function selected(e){return e.stamp>=sessionStart&&e.stamp<sessionEnd;}
+function rebuild(){
+ const subset=events.filter(selected); min=subset.length?Math.min(...subset.map(e=>e.stamp).slice(0,1000)):0;
+ // Avoid spread argument limits on long experiments.
+ max=subset.reduce((v,e)=>Math.max(v,e.stamp),min+1);blocks=[];const last=new Map();
+ for(const e of subset){for(const r of e.rows||[]){const b={...r,event:e};if(b.hold){const p=last.get(b.row);if(p)p.end=Math.min(p.end,b.gap_before?p.start+.035:b.start);last.set(b.row,b);}blocks.push(b);}}
+ images=subset.filter(e=>e.kind==='image');start=min; $('pan').value=0; draw();
+ const errorBox=$('errors');errorBox.replaceChildren();
+ const important=subset.filter(e=>e.kind==='rx_error'||(e.kind==='sync_window'&&!e.matched)||e.kind==='rx_frame'||e.trace_gap_before||e.kind==='record_error'||e.kind==='loss'||(e.kind==='protocol_event'&&['FAILED','RETRY','REJECTED','WRITE_RECEIVED','SUCCESS'].includes(e.event)));
+ for(const e of important.slice(-1000)){const b=document.createElement('button');b.textContent=`+${(e.stamp-min).toFixed(3)}s ${e.robot||''} ${e.kind} ${e.error||e.event||e.frame_kind||e.expected||''}`;b.onclick=()=>{start=Math.max(min,e.stamp-span/2);draw();inspect(e);};errorBox.append(b);}
+ const boots=new Set(subset.filter(e=>e.kind==='config').map(e=>e.robot+':'+e.boot));
+ const losses=subset.reduce((n,e)=>n+(e.trace_gap_before||0),0);
+ const applied=new Set(subset.filter(e=>e.kind==='applied').map(e=>e.robot+'/'+e.side));
+ const dropped=subset.reduce((n,e)=>Math.max(n,e.collector_dropped_total||0),0);
+ $('status').textContent=`${subset.length} 条记录，${boots.size} 个机器人进程；事件序号缺口 ${losses}，采集队列累计丢弃 ${dropped}。已应用灯光来源 ${applied.size}/6。${applied.size<6?'缺少桥接数据：请重编 stonefish_ros，不能据此断定灯已亮。':''}`;
+}
+function draw(){
+ span=Math.max(.2,Number($('seconds').value)||20);start=Math.max(min,Math.min(start,Math.max(min,max-span)));const end=start+span;
+ $('range').textContent=`+${(start-min).toFixed(2)} ～ +${(end-min).toFixed(2)} s`;ctx.fillStyle='#101a29';ctx.fillRect(0,0,c.width,c.height);hits=[];
+ ctx.font='13px system-ui';ctx.textBaseline='middle';
+ rows.forEach((r,i)=>{const y=top+i*step;ctx.fillStyle='#172338';ctx.fillRect(left,y,c.width-left-10,step-2);ctx.fillStyle='#c5d5eb';ctx.fillText(r,8,y+step/2);});
+ for(let i=0;i<=10;i++){let x=left+(c.width-left-10)*i/10;ctx.strokeStyle='#29384e';ctx.beginPath();ctx.moveTo(x,top);ctx.lineTo(x,c.height-20);ctx.stroke();ctx.fillStyle='#9cb0c9';ctx.fillText(((start-min)+span*i/10).toFixed(2)+'s',x-12,18);}
+ for(const b of blocks){if(b.end<start||b.start>end)continue;const i=rows.indexOf(b.row);if(i<0)continue;const x=left+(Math.max(start,b.start)-start)/span*(c.width-left-10),w=Math.max(1,(Math.min(end,b.end)-Math.max(start,b.start))/span*(c.width-left-10)),y=top+i*step+3;
+ ctx.fillStyle=palette[b.value]||'#748ca6';ctx.globalAlpha=b.row.endsWith('planned')?.65:1;ctx.fillRect(x,y,w,step-7);ctx.globalAlpha=1;if(w>48){ctx.fillStyle='#f6f8ff';ctx.fillText(b.value,x+3,y+10);}hits.push({x,y,w,h:step-7,e:b.event});}
+}
+function inspect(e,at){
+ const clone={...e};delete clone.rows;if(at!==undefined)clone.selected_stamp=at;$('details').textContent=JSON.stringify(clone,null,2);
+ const t=at===undefined?(e.camera_stamp||e.stamp):at;let best=null;for(const im of images){if(im.robot===e.robot&&(!best||Math.abs(im.stamp-t)<Math.abs(best.stamp-t)))best=im;}
+ if(best&&Math.abs(best.stamp-t)<=.5){$('photo').src=best.file;$('photoNote').textContent=`${e.robot}：图片时间相对所选事件 ${(best.stamp-t).toFixed(3)} 秒；左原图、右掩膜。像素数请读事件 counts/filters，不能根据 JPEG 重新计数。`;}
+ else{$('photo').removeAttribute('src');$('photoNote').textContent='所选事件附近 0.5 秒内没有保存的图片；不以其他时刻图像代替。';}
+}
+$('file').onchange=async()=>{const f=$('file').files[0];if(!f)return;events=[];let bad=0;for(const line of (await f.text()).split('\n')){if(!line.trim())continue;try{const e=JSON.parse(line);if(Number.isFinite(e.stamp))events.push(e);else bad++;}catch{bad++;}}events.sort((a,b)=>a.stamp-b.stamp);
+ const select=$('session');select.replaceChildren(new Option('全部','all'));const bySession=new Map();for(const e of events.filter(e=>e.kind==='config')){const id=e.session||e.boot;if(!bySession.has(id))bySession.set(id,{id,stamp:e.stamp});}sessions=[...bySession.values()].sort((a,b)=>a.stamp-b.stamp);sessions.forEach((e,i)=>{select.add(new Option(`第 ${i+1} 次通信会话 · ${e.id.slice(0,8)}`,String(i)));});sessionStart=-Infinity;sessionEnd=Infinity;rebuild();if(bad)$('status').textContent+=` ${bad} 行不完整/无时间戳，已跳过。`;};
+$('session').onchange=()=>{const i=Number($('session').value);sessionStart=$('session').value==='all'?-Infinity:sessions[i].stamp;sessionEnd=sessionStart===-Infinity?Infinity:(sessions[i+1]?sessions[i+1].stamp:Infinity);rebuild();};
+$('seconds').onchange=draw;$('pan').oninput=()=>{start=min+Number($('pan').value)/10000*Math.max(0,max-min-span);draw();};$('prev').onclick=()=>{start-=span*.8;draw();};$('next').onclick=()=>{start+=span*.8;draw();};
+$('config').onclick=()=>{$('details').textContent=JSON.stringify(events.filter(e=>e.kind==='config'&&selected(e)),null,2);};
+c.onclick=ev=>{const rect=c.getBoundingClientRect(),x=(ev.clientX-rect.left)*c.width/rect.width,y=(ev.clientY-rect.top)*c.height/rect.height;for(let i=hits.length-1;i>=0;i--){const h=hits[i];if(x>=h.x&&x<=h.x+h.w&&y>=h.y&&y<=h.y+h.h){inspect(h.e,h.e.kind==='camera'?h.e.camera_stamp:start+(x-left)/(c.width-left-10)*span);break;}}};draw();
+</script></html>

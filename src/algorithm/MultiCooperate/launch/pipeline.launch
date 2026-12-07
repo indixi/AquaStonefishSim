@@ -15,6 +15,9 @@
   <arg name="catalog_file" value="$(arg data_dir)/task_catalog.json"/>
   <param name="use_sim_time" value="false"/>
   <env name="PYTHONDONTWRITEBYTECODE" value="1"/>
+  <include file="$(find multi_cooperate)/launch/communication_diagnostics.launch">
+    <arg name="data_dir" value="$(arg data_dir)"/>
+  </include>
   <param name="/multi_cooperate/prepared_pipeline_catalog" type="str"
     command="env PYTHONDONTWRITEBYTECODE=1 rosrun multi_cooperate prepare_task_communication.py --dynamic --config &quot;$(arg config_dir)&quot; --mission &quot;$(arg mission_file)&quot; --aquaflow &quot;$(find aquaflow_stonefish)&quot; --output &quot;$(arg data_dir)&quot; --trial-seed &quot;$(arg trial_seed)&quot; --trial-id &quot;$(arg trial_id)&quot; --led-illuminance &quot;$(arg led_illuminance)&quot; --exposure-ev &quot;$(arg camera_exposure_ev)&quot;"/>
   <include file="$(find stonefish_ros)/launch/simulator.launch" if="$(arg start_simulator)">

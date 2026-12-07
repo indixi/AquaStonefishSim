@@ -14,6 +14,7 @@ from .drivers.clock import MonotonicClock
 from .drivers.stonefish_led import LedDriver
 from .auxiliary import AuxiliaryLights
 from .vision.presence import ColorPresence
+from .diagnostics import TracePublisher
 
 class OpticalCommNode:
     def __init__(self):
@@ -86,6 +87,8 @@ class OpticalCommNode:
             self.aux_observations=rospy.Publisher('~auxiliary/observation',String,queue_size=1)
             self.aux_sub=rospy.Subscriber('~auxiliary/request',String,self._aux_request,queue_size=1)
         self.debug_images=rospy.Publisher("~debug_image",Image,queue_size=1)
+        self.trace=TracePublisher(rospy,self.vehicle)
+        self.tx.trace=self.rx.trace=self.trace.emit
         self.image_sub=rospy.Subscriber("/"+self.vehicle+"/rgb/image_color",Image,self._image,queue_size=1,buff_size=2**22)
         self.exposure_sub=rospy.Subscriber("/"+self.vehicle+"/rgb/exposure_compensation_ev",Float64,self._exposure,queue_size=1)
         self.request_sub=rospy.Subscriber("~request",CommRequest,self._request,queue_size=20)
@@ -154,11 +157,28 @@ class OpticalCommNode:
                 self.vision.reset_background()
 
     def _publish_event(self,kind,request_id="",peer=0,bits="",detail=""):
+        self._trace('protocol_event', event=kind, request_id=request_id, peer=peer, bits=bits, detail=detail)
         msg=self.EventMessage()
         msg.header.stamp=self.ros.Time.now()
         msg.kind=kind;msg.node_id=self.node_id;msg.peer_id=peer
         msg.request_id=request_id;msg.bits=bits;msg.detail=detail
         self.events.publish(msg)
+
+    def _trace(self,kind,**data):
+        trace=getattr(self,'trace',None)
+        if trace:trace.emit(kind,**data)
+
+    def _trace_camera(self,message,now,reason,observation=None):
+        if not getattr(self,'trace',None):return
+        data=dict(mono=now,camera_stamp=message.header.stamp.to_sec(),camera_seq=message.header.seq,
+                  gate=reason,phase=self.rx.phase,state=self.protocol.state,peer=self.protocol.peer_id,
+                  symbol_index=self.rx.index,body_start=self.rx.body_start)
+        if observation is not None:
+            data.update(raw_symbol=observation.symbol,
+                        normalized_symbol='OFF' if observation.symbol=='UNKNOWN' else observation.symbol,
+                        confidence=observation.confidence,counts=getattr(self.vision,'pixel_counts',{}),
+                        filters=getattr(self.vision,'diagnostics',{}))
+        self._trace('camera',**data)
 
     def _sync_ack_context(self):
         if not getattr(self,'ack_without_preamble',False):return
@@ -182,6 +202,7 @@ class OpticalCommNode:
                 names={1:"WRITE",2:"READ",3:"PROVIDE",4:"ACCEPT_WRITE",5:"SEND",6:"ACCEPT_SILENT"}
                 operation=names.get(message.operation)
                 if operation is None:raise ValueError("unknown operation")
+                self._trace('application_request',operation=operation,request_id=request_id,peer=message.peer_id,bits=message.bits)
                 now=self.clock.now()
                 if operation in ("ACCEPT_WRITE","ACCEPT_SILENT"):
                     if message.bits:raise ValueError("ACCEPT operations must not carry data")
@@ -208,8 +229,10 @@ class OpticalCommNode:
             now=self.clock.now()
             if getattr(self,'scene_auxiliary',False):
                 stamp=message.header.stamp.to_sec()
-                if stamp<=0 or not -.02<=self.ros.Time.now().to_sec()-stamp<=.25:return
-                if self._last_camera_stamp is not None and stamp<=self._last_camera_stamp:return
+                if stamp<=0 or not -.02<=self.ros.Time.now().to_sec()-stamp<=.25:
+                    self._trace_camera(message,now,'STALE_STAMP');return
+                if self._last_camera_stamp is not None and stamp<=self._last_camera_stamp:
+                    self._trace_camera(message,now,'NONINCREASING_STAMP');return
                 self._last_camera_stamp=stamp
             self._last_image_at=now;self._image_count+=1
             elapsed=now-self._image_window_start
@@ -220,9 +243,11 @@ class OpticalCommNode:
             monitor=auxiliary and auxiliary.monitoring(now)
             receiving=getattr(self,"receiver_enabled",True)
             if not receiving and not (monitor and self.vision.ready):
+                self._trace_camera(message,now,'RX_DISABLED')
                 self._publish_debug(message,image,now,"RX_DISABLED")
                 return
             if now<self._settle_until or self.tx.busy or auxiliary and auxiliary.pulse_active(now):
+                self._trace_camera(message,now,'TX_PAUSED' if self.tx.busy else 'SETTLING')
                 self._publish_debug(message,image,now,"TX (RX paused)" if self.tx.busy else "SETTLING")
                 return
             try:
@@ -231,6 +256,9 @@ class OpticalCommNode:
             except ValueError as error:
                 self.ros.logwarn_throttle(5,"Optical image rejected: "+str(error));return
             label="BACKGROUND" if not self.vision.ready else observation.symbol+" -> "+("OFF" if observation.symbol=="UNKNOWN" else observation.symbol)
+            self._trace_camera(message,now,'BACKGROUND' if not self.vision.ready else
+                               ('BEACON_PAUSED' if auxiliary and auxiliary.command['mode']=='beacon' else
+                                ('AUX_ONLY' if not receiving else 'CLASSIFIED')),observation)
             if monitor:
                 colors=self._aux_image(message,observation)
                 label+=' | AUX '+','.join(colors)
@@ -256,6 +284,9 @@ class OpticalCommNode:
                 self._flush()
 
     def _publish_debug(self,message,image,now,label,observation=None,detector=None):
+        trace=getattr(self,'trace',None)
+        if trace:
+            trace.image(message.header,image,getattr(self.vision,'debug_image',None) if observation else None,label)
         if self.vision_mode!="hue" or now-self._last_debug<.2 or not self.debug_images.get_num_connections():return
         import cv2
         import numpy as np
@@ -287,6 +318,9 @@ class OpticalCommNode:
                     if frame is not None:
                         self._active_frame=frame;self.rx.reset()
                         self.tx.start(frame,now)
+                        pending=self.protocol.pending
+                        self._trace('tx_context',frame_number=self.tx.frame_number,
+                                    request_id=pending.request_id if pending else '',peer=self.protocol.peer_id)
                         if frame.kind.name=='ACK':
                             self.ros.loginfo('[ACK开始发送] %s address=%d',self.vehicle,frame.address)
                 try:
@@ -307,6 +341,11 @@ class OpticalCommNode:
                 self.led.set_symbol(aux_symbol)
             self._flush()
             self._sync_ack_context()
+            if (getattr(self,'_trace_last_command',None)!=self.led._last or
+                    now-getattr(self,'_trace_command_at',-math.inf)>=1.):
+                self._trace('light_command',mono=now,symbol=self.led._last,state=self.protocol.state,
+                            peer=self.protocol.peer_id,auxiliary=auxiliary.command if auxiliary else None)
+                self._trace_last_command=self.led._last;self._trace_command_at=now
             if now-self._last_status>=1:
                 state={"ready":ready,"role":self.role,"node_id":self.node_id,"vehicle":self.vehicle,
                        "scene_auxiliary":self.scene_auxiliary,"ack_without_preamble":self.ack_without_preamble,
@@ -329,6 +368,7 @@ class OpticalCommNode:
                        "exposure_expected_ev":self.expected_exposure_ev,"exposure_applied_ev":self.applied_exposure_ev,
                        "operation_wait_bound":self.operation_wait_bound}
                 self.status.publish(self.String(data=json.dumps(state)))
+                self._trace('state',**state)
                 self._last_status=now
 
     def _shutdown(self):

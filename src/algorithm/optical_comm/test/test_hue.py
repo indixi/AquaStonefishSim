@@ -92,11 +92,12 @@ class HueTest(unittest.TestCase):
             detector = vision_api.make_classifier(profile["vision_mode"], codec,
                 vision=legacy, hue_vision=profile["hue_vision"])
             states = validate_profile(codec, profile["symbols"])
+            side=max(16,int(np.ceil(np.sqrt(detector.min_pixels))))
             for _ in range(detector.background_frames):
-                detector.classify(image())
+                detector.classify(np.zeros((side,side,3),dtype=np.uint8))
             for symbol, (rgb, power) in states.items():
-                sample = image()
-                sample[3:7, 3:7] = tuple(round(c * power * 255) for c in rgb[::-1])
+                sample = np.zeros((side,side,3),dtype=np.uint8)
+                sample[:] = tuple(round(c * power * 255) for c in rgb[::-1])
                 self.assertEqual(detector.classify(sample).symbol, symbol)
         legacy_detector = vision_api.make_classifier(vision=legacy)
         self.assertEqual(legacy_detector.high_thresholds, {"BLUE": 107, "GREEN": 80})

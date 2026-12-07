@@ -61,6 +61,7 @@ class HueClassifier:
         self._count = 0
         self.debug_image = None
         self.pixel_counts = {symbol:0 for symbol in self.centers}
+        self.diagnostics = {'reason': 'background', 'background_frames_seen': 0}
 
     def _match_hues(self, pixels, span):
         """Return nearest configured colors and the shared hue acceptance mask."""
@@ -92,6 +93,10 @@ class HueClassifier:
         saturation = delta / np.maximum(maximum, 1)
         valid_light = ((maximum >= self.minimum_value)
                        & (saturation >= self.minimum_saturation) & (delta > 0))
+        self.diagnostics = dict(reason='background', pixels=int(maximum.size),
+                                value_pass=int((maximum>=self.minimum_value).sum()),
+                                light_pass=int(valid_light.sum()), min_pixels=self.min_pixels,
+                                dominance_threshold=self.dominance)
         if not self.ready:
             if self.exclude_signal_colors_from_background and valid_light.any():
                 # Opt-in fixed dark scene: a steady beacon is signal, not ambient.
@@ -101,6 +106,7 @@ class HueClassifier:
                 signal_mask[valid_light] = accepted
                 value[signal_mask] = 0
             self._count += 1
+            self.diagnostics['background_frames_seen'] = self._count
             if self._background is None:
                 self._background = value.copy()
             else:
@@ -109,6 +115,8 @@ class HueClassifier:
 
         changed = np.abs(value - self._background).max(axis=2)
         candidate = (changed >= self.minimum_change) & valid_light
+        self.diagnostics.update(candidate_pixels=int(candidate.sum()), accepted_pixels=0,
+                                reason='no_candidates')
         if not candidate.any():
             return Observation("OFF", 1)
 
@@ -126,12 +134,15 @@ class HueClassifier:
             display[accepted & (nearest==index)] = tuple(round(c*255) for c in rgb[::-1])
         self.debug_image[candidate] = display
         total = int(counts.sum())
+        self.diagnostics.update(accepted_pixels=total, rejected_hue_pixels=int(len(pixels)-total),
+                                reason='too_few_pixels')
         blue = int(counts[symbols.index("BLUE")]) if "BLUE" in symbols else 0
         green = int(counts[symbols.index("GREEN")]) if "GREEN" in symbols else 0
         if total < self.min_pixels:
             return Observation("OFF", 1, 0, blue, green)
         winner = int(counts.argmax())
         fraction = float(counts[winner]) / total
+        self.diagnostics.update(dominant_fraction=fraction, reason='ambiguous_colors' if fraction<self.dominance else 'dominant_color')
         if fraction < self.dominance:
             return Observation("UNKNOWN", 0, 0, blue, green)
         feature = float(np.median(maximum[candidate][accepted & (nearest == winner)]))
