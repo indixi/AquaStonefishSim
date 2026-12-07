@@ -26,6 +26,7 @@ class PipelineLaunchTests(unittest.TestCase):
         supervisor=wrapper.find("node[@type='pipeline_supervisor.py']")
         self.assertIsNotNone(supervisor)
         self.assertEqual(supervisor.get("required"),"true")
+        self.assertEqual(supervisor.get("clear_params"),"true")
         self.assertEqual(supervisor.find("param[@name='runtime_launch']").get("value"),
                          "$(find multi_cooperate)/launch/pipeline_runtime.launch")
         runtime_args={a.get('name'):a.get('default') for a in self.root.findall('arg') if a.get('default') is not None}
@@ -85,6 +86,9 @@ class PipelineLaunchTests(unittest.TestCase):
         self.assertEqual(cfg['presence']['dual_min_fraction'],.3)
         self.assertEqual(opts["controlled_receiver"],"true")
         optical_node=ET.parse(OPTICAL/"launch/robot_comm.launch").getroot().find("node")
+        self.assertIsNone(optical_node.find("param[@name='hue_vision/min_pixels']"))
+        self.assertNotIn('vision_min_pixels',ET.tostring(self.root).decode()+ET.tostring(self.robot).decode())
+        self.assertEqual(opts['profile_file'],'$(find optical_comm)/config/hue.yaml')
         self.assertEqual(optical_node.get("ns"),"$(arg vehicle_name)")
         self.assertEqual(optical_node.find("param[@name='controlled_receiver']").get("value"),"$(arg controlled_receiver)")
         self.assertEqual(optical_node.find("param[@name='frame_format']").get("value"),"$(arg frame_format)")

@@ -84,7 +84,8 @@ class TaskLaunchTests(unittest.TestCase):
         for include in launch.findall("include"):
             if "robot_comm.launch" in include.get("file"):
                 self.assertEqual(include.find("arg[@name='exposure_compensation_ev']").get("value"),"$(arg camera_exposure_ev)")
-                self.assertEqual(include.find("arg[@name='vision_min_pixels']").get("value"),"$(arg vision_min_pixels)")
+                self.assertIsNone(include.find("arg[@name='vision_min_pixels']"))
+                self.assertEqual(include.find("arg[@name='profile_file']").get("value"),"$(find optical_comm)/config/hue.yaml")
                 self.assertEqual(include.find("arg[@name='frame_format']").get("value"),"whole_task")
 
     def test_new_launch_has_no_motion_or_truth_nodes(self):

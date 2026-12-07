@@ -9,7 +9,7 @@
   <arg name="trial_seed" default="100"/><arg name="trial_id" default="1"/>
   <arg name="startup_timeout" default="120.0"/><arg name="round_timeout" default="900.0"/>
   <arg name="codec" default="hue_1bit"/><arg name="camera_exposure_ev" default="-2.0"/>
-  <arg name="vision_min_pixels" default="4"/><arg name="led_illuminance" default="750.0"/>
+  <arg name="led_illuminance" default="750.0"/>
   <arg name="start_simulator" default="true"/><arg name="start_rviz" default="true"/><arg name="show_target" default="true"/>
   <arg name="scene_file" value="$(arg data_dir)/shared_scene.json"/>
   <arg name="catalog_file" value="$(arg data_dir)/task_catalog.json"/>
@@ -45,7 +45,7 @@
     <param name="show_target" value="$(arg show_target)"/><param name="live" value="true"/>
   </node>
   <node pkg="rviz" type="rviz" name="search_rviz" args="-d $(find multi_cooperate)/rviz/pipeline.rviz" if="$(arg start_rviz)"/>
-  <node pkg="multi_cooperate" type="pipeline_supervisor.py" name="pipeline_supervisor" output="screen" required="true">
+  <node pkg="multi_cooperate" type="pipeline_supervisor.py" name="pipeline_supervisor" output="screen" required="true" clear_params="true">
     <param name="runtime_launch" value="$(find multi_cooperate)/launch/pipeline_runtime.launch"/>
     <param name="launch_arguments/data_dir" type="str" value="$(arg data_dir)"/>
     <param name="launch_arguments/config_dir" type="str" value="$(arg config_dir)"/>
@@ -59,7 +59,6 @@
     <param name="launch_arguments/round_timeout" type="str" value="$(arg round_timeout)"/>
     <param name="launch_arguments/codec" type="str" value="$(arg codec)"/>
     <param name="launch_arguments/camera_exposure_ev" type="str" value="$(arg camera_exposure_ev)"/>
-    <param name="launch_arguments/vision_min_pixels" type="str" value="$(arg vision_min_pixels)"/>
     <param name="launch_arguments/led_illuminance" type="str" value="$(arg led_illuminance)"/>
     <param name="launch_arguments/start_simulator" type="str" value="$(arg start_simulator)"/>
     <param name="launch_arguments/start_rviz" type="str" value="$(arg start_rviz)"/>

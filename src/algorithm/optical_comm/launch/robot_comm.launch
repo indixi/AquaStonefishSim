@@ -6,7 +6,6 @@
   <arg name="exposure_compensation_ev" default=""/>
   <arg name="profile_file" default=""/>
   <arg name="codec" default=""/>
-  <arg name="vision_min_pixels" default=""/>
   <arg name="frame_format" default="legacy"/>
   <arg name="controlled_receiver" default="false"/>
   <arg name="scene_auxiliary" default="false"/>
@@ -28,7 +27,6 @@
     <param name="scene_auxiliary" type="bool" value="$(arg scene_auxiliary)"/>
     <param name="ack_without_preamble" type="bool" value="$(arg ack_without_preamble)"/>
     <param name="protocol/app_timeout" value="30.0" type="double" if="$(eval arg('frame_format') == 'whole_task')"/>
-    <param name="hue_vision/min_pixels" type="int" value="$(arg vision_min_pixels)" if="$(eval arg('vision_min_pixels') != '')"/>
     <param name="node_id" value="$(arg node_id)"/>
     <param name="role" value="$(arg role)"/>
     <param name="exposure_compensation_ev" type="double" value="$(arg exposure_compensation_ev)" if="$(eval arg('exposure_compensation_ev') != '')"/>
