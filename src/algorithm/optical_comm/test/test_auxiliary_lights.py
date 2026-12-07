@@ -18,22 +18,4 @@ class AuxiliaryLightsTest(unittest.TestCase):
         self.assertFalse(n.monitoring(2))
 
 
-    def test_completion_waits_for_transmitted_green_and_tail_once(self):
-        n=AuxiliaryLights();c=dict(mode='pulse',key='1:pulse',off_seconds=.3,green_seconds=.45,tail_seconds=.2)
-        n.accept(c,0,not_before=.6)
-        self.assertIsNone(n.output(.4,'OFF'))
-        n.accept(c,.9)
-        self.assertIsNone(n.output(1.,n.symbol(1.)))
-        self.assertIsNone(n.output(1.4,n.symbol(1.4)))
-        self.assertEqual(n.output(1.56,n.symbol(1.56)),'1:pulse')
-        self.assertIsNone(n.output(1.6,'OFF'))
-
-    def test_skipped_green_or_cancelled_pulse_never_claims_transmitted(self):
-        n=AuxiliaryLights();c=dict(mode='pulse',key='1:pulse',off_seconds=.3,green_seconds=.45,tail_seconds=.2)
-        n.accept(c,0);n.accept(c,.8)
-        self.assertIsNone(n.output(1.,'OFF'))
-        n.accept(dict(mode='off',key='stop'),1.1)
-        self.assertIsNone(n.output(1.2,'OFF'))
-
-
 if __name__=='__main__':unittest.main()

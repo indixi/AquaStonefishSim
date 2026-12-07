@@ -14,7 +14,6 @@ from .drivers.clock import MonotonicClock
 from .drivers.stonefish_led import LedDriver
 from .auxiliary import AuxiliaryLights
 from .vision.presence import ColorPresence
-from .vision.lamp_roi import StartLampROI
 
 class OpticalCommNode:
     def __init__(self):
@@ -41,9 +40,6 @@ class OpticalCommNode:
                     or not -12<=self.expected_exposure_ev<=12):
                 raise ValueError("exposure_compensation_ev must be finite EV in [-12,12]")
         self.applied_exposure_ev=None
-        self.require_exposure_lock=rospy.get_param('~require_exposure_lock',False)
-        if type(self.require_exposure_lock) is not bool:raise ValueError('require_exposure_lock must be boolean')
-        self.exposure_locked=False
         self.codec=make_codec(rospy.get_param("~codec","blue_green_2bit"))
         self.timing=Timing(**rospy.get_param("~timing",{}))
         self.turnaround=float(rospy.get_param("~turnaround_symbols",self.timing.guard_symbols+1))*self.timing.period
@@ -75,9 +71,6 @@ class OpticalCommNode:
         self.vision=make_classifier(self.vision_mode,self.codec,
                                     vision=rospy.get_param("~vision",{}),
                                     hue_vision=hue_settings)
-        self.start_roi=(StartLampROI(self.presence.min_pixels)
-                        if self.scene_auxiliary and self.role=='follower' else None)
-        self._last_aux_detail={}
         self.led=LedDriver(self.vehicle,self.codec,rospy.get_param("~symbols"))
         self._settle_until=self.clock.now()+settle
         self._next_tx_at=0.;self._active_frame=None;self._was_ready=False
@@ -95,8 +88,6 @@ class OpticalCommNode:
         self.debug_images=rospy.Publisher("~debug_image",Image,queue_size=1)
         self.image_sub=rospy.Subscriber("/"+self.vehicle+"/rgb/image_color",Image,self._image,queue_size=1,buff_size=2**22)
         self.exposure_sub=rospy.Subscriber("/"+self.vehicle+"/rgb/exposure_compensation_ev",Float64,self._exposure,queue_size=1)
-        self.exposure_lock_sub=(rospy.Subscriber('/'+self.vehicle+'/rgb/exposure_locked',Bool,self._exposure_locked,queue_size=1)
-                                if self.require_exposure_lock else None)
         self.request_sub=rospy.Subscriber("~request",CommRequest,self._request,queue_size=20)
         self.receive_enable_sub=(rospy.Subscriber("~receive_enabled",Bool,self._receive_enabled,queue_size=1)
                                  if self.controlled_receiver else None)
@@ -105,9 +96,6 @@ class OpticalCommNode:
         rospy.loginfo("Optical %s id=%d T=%.3fs preamble=%d guard=%d ACK timeout=%.2fs READ timeout=%.2fs",
                       self.role,self.node_id,self.timing.period,self.timing.preamble_pairs,self.timing.guard_symbols,
                       protocol_cfg.ack_timeout,protocol_cfg.read_timeout)
-        if self.require_exposure_lock:rospy.loginfo('[等待曝光锁定] %s 相机确认后才采集背景并允许通信',self.vehicle)
-        elif self.expected_exposure_ev is not None:
-            rospy.loginfo('[曝光模式] %s 不要求曝光锁定，EV=%s',self.vehicle,self.expected_exposure_ev)
 
     @property
     def ready(self):
@@ -116,8 +104,7 @@ class OpticalCommNode:
                         abs(self.applied_exposure_ev-self.expected_exposure_ev)<1e-5)
         camera_ready=(not getattr(self,'scene_auxiliary',False) or
                       self._last_image_at is not None and self.clock.now()-self._last_image_at<.5)
-        lock_ready=not getattr(self,'require_exposure_lock',False) or getattr(self,'exposure_locked',False)
-        return (lock_ready and camera_ready and getattr(self,"receiver_enabled",True) and exposure_ready and self.led.ready
+        return (camera_ready and getattr(self,"receiver_enabled",True) and exposure_ready and self.led.ready
                 and self.vision.ready and self.clock.now()>=self._settle_until)
 
     def _aux_request(self,message):
@@ -129,27 +116,11 @@ class OpticalCommNode:
                 self.aux.accept(value,self.clock.now(),not_before=self._next_tx_at)
             except (ValueError,KeyError,TypeError) as error:self.ros.logwarn_throttle(5,'Invalid auxiliary light request: %s',error)
 
-    def _aux_output(self,now,symbol):
-        auxiliary=getattr(self,'aux',None)
-        if auxiliary:
-            key=auxiliary.output(now,symbol)
-            if key is not None:
-                self._publish_event('AUXILIARY_SENT',request_id=key,detail='pulse')
-                self.ros.loginfo('[START广播发送完成] %s key=%s',self.vehicle,key)
-
     def _aux_image(self,message,observation):
         # Share foreground pixels, not the dominant-symbol decision. Background
         # surfaces must not become extra lamps in auxiliary mode.
-        roi=getattr(self,'start_roi',None)
-        use_roi=roi is not None and self.aux.command.get('purpose')=='start'
-        counts=roi.counts(self.vision.symbol_image) if use_roi else self.vision.pixel_counts
-        colors=self.presence.classify(counts)
-        self._last_aux_detail=dict(source='task_lamp_roi' if use_roi else 'full_frame',counts=counts,
-                                   full_counts=self.vision.pixel_counts,
-                                   roi_ready=roi.ready if use_roi else None,
-                                   roi_support_pixels=roi.support_pixels if use_roi else None)
-        self.aux_observations.publish(self.String(data=json.dumps(dict(colors=colors,
-            image_stamp=message.header.stamp.to_sec(),**self._last_aux_detail))))
+        colors=self.presence.classify(self.vision.pixel_counts)
+        self.aux_observations.publish(self.String(data=json.dumps(dict(colors=colors,image_stamp=message.header.stamp.to_sec(),counts=self.vision.pixel_counts))))
         return colors
 
     def _receive_enabled(self,message):
@@ -181,15 +152,6 @@ class OpticalCommNode:
             if value!=self.applied_exposure_ev:
                 self.applied_exposure_ev=value
                 self.vision.reset_background()
-                if getattr(self,'start_roi',None):self.start_roi.reset()
-
-    def _exposure_locked(self,message):
-        with self.lock:
-            value=bool(message.data)
-            if value!=self.exposure_locked:
-                self.exposure_locked=value
-                self.vision.reset_background()
-                if getattr(self,'start_roi',None):self.start_roi.reset()
 
     def _publish_event(self,kind,request_id="",peer=0,bits="",detail=""):
         msg=self.EventMessage()
@@ -250,9 +212,6 @@ class OpticalCommNode:
                 if self._last_camera_stamp is not None and stamp<=self._last_camera_stamp:return
                 self._last_camera_stamp=stamp
             self._last_image_at=now;self._image_count+=1
-            if getattr(self,'require_exposure_lock',False) and not self.exposure_locked:
-                self._publish_debug(message,image,now,'EXPOSURE WARMUP (not locked)')
-                return
             elapsed=now-self._image_window_start
             if elapsed>=1.0:
                 self._camera_fps=self._image_count/elapsed
@@ -269,10 +228,6 @@ class OpticalCommNode:
             try:
                 observation=self.vision.classify(image)
                 self._last_symbol=observation.symbol
-                roi=getattr(self,'start_roi',None)
-                if roi is not None:
-                    if not self.vision.ready:roi.reset()
-                    else:roi.observe(self.vision.symbol_image,now)
             except ValueError as error:
                 self.ros.logwarn_throttle(5,"Optical image rejected: "+str(error));return
             label="BACKGROUND" if not self.vision.ready else observation.symbol+" -> "+("OFF" if observation.symbol=="UNKNOWN" else observation.symbol)
@@ -295,11 +250,6 @@ class OpticalCommNode:
                                  self.vehicle,self.protocol.state,self.protocol.peer_id,self.rx.last_error,detail)
                 self._publish_event("RX_REJECTED",detail=self.rx.last_error+' '+detail)
             if frame is not None:
-                if getattr(self,'start_roi',None) is not None and frame.kind.name=='WRITE' and frame.address==self.node_id:
-                    if self.start_roi.lock(now):
-                        self.ros.loginfo('[START灯区锁定] %s 蓝绿切换像素=%d',self.vehicle,self.start_roi.support_pixels)
-                    else:
-                        self.ros.logwarn('[START灯区未锁定] %s 没有足够的蓝绿切换像素，禁止用整图杂色代替START',self.vehicle)
                 self._last_received_frame={"kind":frame.kind.name,"address":frame.address,"payload_bits":len(frame.bits)}
                 self._next_tx_at=max(self._next_tx_at,now+self.turnaround)
                 self.protocol.receive(frame,now)
@@ -313,28 +263,10 @@ class OpticalCommNode:
         mask=detector.debug_image if observation is not None else None
         canvas=np.zeros_like(image) if mask is None else mask.copy()
         counts=detector.pixel_counts if observation is not None else {}
-        diagnostics=getattr(detector,'diagnostics',{}) if observation is not None else {}
         lines=[label," ".join("%s:%d"%(k,v) for k,v in counts.items())+" min:%d"%self.vision.min_pixels,
-               'REASON=%s peak=%.2f need=%.2f'%(diagnostics.get('reason','paused'),
-                   diagnostics.get('dominant_fraction',0.),diagnostics.get('dominance_threshold',0.)),
-               'GRAY=hue filtered:%d (not UNKNOWN); BLACK=not selected'%diagnostics.get('rejected_hue_pixels',0)]
-        if getattr(self,'require_exposure_lock',False):
-            lines.append('EXPOSURE=%s EV=%s'%('LOCKED' if self.exposure_locked else 'WARMUP',self.applied_exposure_ev))
-        else:
-            lines.append('EXPOSURE_LOCK=NOT_REQUESTED EV=%s'%getattr(self,'applied_exposure_ev',None))
-        roi=getattr(self,'start_roi',None)
-        if observation is not None and roi is not None and self.aux.command.get('purpose')=='start':
-            selected=roi.counts(detector.symbol_image)
-            lines.append('START ROI ready=%s BLUE:%d GREEN:%d'%(roi.ready,selected['BLUE'],selected['GREEN']))
-            if roi.ready and roi.mask.shape==canvas.shape[:2]:
-                contours,_=cv2.findContours(roi.mask.astype(np.uint8),cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
-                cv2.drawContours(canvas,contours,-1,(255,255,255),1)
-        # Keep diagnostics outside the sensor image so small lamp/reflection
-        # pixels near the top remain visible at their original coordinates.
-        header=np.zeros((len(lines)*22+10,canvas.shape[1],3),dtype=np.uint8)
+               "COLOR=counted pixels; GRAY=rejected hue"]
         for i,line in enumerate(lines):
-            cv2.putText(header,line,(8,20+i*22),cv2.FONT_HERSHEY_SIMPLEX,.45,(255,255,255),1,cv2.LINE_AA)
-        canvas=np.concatenate((header,canvas),axis=0)
+            cv2.putText(canvas,line,(8,20+i*20),cv2.FONT_HERSHEY_SIMPLEX,.45,(255,255,255),1,cv2.LINE_AA)
         result=self.cv.cv2_to_imgmsg(canvas,encoding="bgr8");result.header=message.header
         self.debug_images.publish(result);self._last_debug=now
 
@@ -360,7 +292,6 @@ class OpticalCommNode:
                 try:
                     symbol,finished=self.tx.step(now)
                     self.led.set_symbol(symbol if self.tx.busy or finished is not None else aux_symbol)
-                    if not self.tx.busy and finished is None:self._aux_output(now,aux_symbol)
                     if finished is not None:
                         self.protocol.tx_done(finished,now)
                         self._active_frame=None;self.rx.reset()
@@ -374,16 +305,11 @@ class OpticalCommNode:
                     if failed:self.protocol.tx_failed(failed,now,str(error))
             else:
                 self.led.set_symbol(aux_symbol)
-                self._aux_output(now,aux_symbol)
             self._flush()
             self._sync_ack_context()
             if now-self._last_status>=1:
                 state={"ready":ready,"role":self.role,"node_id":self.node_id,"vehicle":self.vehicle,
                        "scene_auxiliary":self.scene_auxiliary,"ack_without_preamble":self.ack_without_preamble,
-                       "auxiliary_detection":getattr(self,'_last_aux_detail',{}),
-                       "vision_diagnostics":getattr(self.vision,'diagnostics',{}),
-                       "exposure_lock_required":getattr(self,'require_exposure_lock',False),
-                       "exposure_locked":getattr(self,'exposure_locked',False),
                        "controlled_receiver":self.controlled_receiver,"receiver_enabled":self.receiver_enabled,
                        "frame_format":self.frame_format,"ack_after_accept":self.ack_after_accept,
                        "state":self.protocol.state,"peer_id":self.protocol.peer_id,
@@ -393,7 +319,6 @@ class OpticalCommNode:
                        "rx_pending_sync":len(self.rx.candidates),"rx_last_error":self.rx.last_error,
                        "rx_last_error_detail":self.rx.last_error_detail,
                        "sync_candidates_seen":self.rx.sync_candidates_seen,"sync_rejections":self.rx.sync_rejections,
-                       "sync_last_rejection":self.rx.last_sync_rejection,
                        "frames_received":self.rx.frames_received,
                        "vision_mode":self.vision_mode,"vision_min_pixels":self.vision.min_pixels,
                        "vision_high_thresholds":getattr(self.vision,"high_thresholds",{}),

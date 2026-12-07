@@ -17,7 +17,6 @@ from optical_comm.protocol.frame import FrameCodec,Frame,Kind
 from optical_comm.vision.hue import HueClassifier
 from optical_comm.vision.presence import ColorPresence
 from optical_comm.vision import make_classifier
-from optical_comm.vision.lamp_roi import StartLampROI
 
 
 class AuxiliaryAdapterTest(unittest.TestCase):
@@ -204,72 +203,6 @@ class AuxiliaryAdapterTest(unittest.TestCase):
         self.assertEqual(self.aux_messages, [])
         self.assertEqual(len(node.rx.history), 0)
         self.assertEqual(node._last_symbol, 'UNKNOWN')
-
-    def test_local_completion_event_follows_actual_auxiliary_output_once(self):
-        node=self.node();events=[]
-        node.vehicle='leader';node.ros.loginfo=lambda *args:None
-        node._publish_event=lambda *args,**kwargs:events.append((args,kwargs))
-        command=dict(mode='pulse',key='1:pulse',off_seconds=.3,green_seconds=.45,tail_seconds=.2)
-        node.aux.accept(command,10.,not_before=10.6)
-        node._aux_output(10.4,'OFF')
-        node.aux.accept(command,10.9)
-        node._aux_output(11.,'GREEN')
-        self.assertEqual(events,[])
-        node._aux_output(11.56,'OFF');node._aux_output(11.6,'OFF')
-        self.assertEqual(events,[(('AUXILIARY_SENT',),dict(request_id='1:pulse',detail='pulse'))])
-
-    def test_start_uses_frozen_roi_but_data_and_arrival_keep_full_frame(self):
-        node=self.node();node.start_roi=StartLampROI(4)
-        background=np.zeros((24,24,3),dtype=np.uint8)
-        node.vision.reset_background();node.vision.classify(background)
-        for i,color in enumerate((1,2)):
-            display=np.zeros((24,24),dtype=np.uint8);display[2:4,2:4]=color
-            node.start_roi.observe(display,9.+i*.2)
-        self.assertTrue(node.start_roi.lock(9.4))
-        node.aux.accept(dict(mode='listen',purpose='start',key='1:listen'),10.)
-        msg=self.image();msg.image=background.copy();msg.image[15:20,15:20]=(0,200,0)
-        node._image(msg)
-        self.assertEqual(node._last_symbol,'GREEN')  # unchanged ordinary data classifier
-        self.assertEqual(self.aux_messages[-1]['colors'],[])
-        self.assertEqual(self.aux_messages[-1]['counts']['GREEN'],0)
-        self.assertEqual(self.aux_messages[-1]['full_counts']['GREEN'],25)
-        node.aux.accept(dict(mode='listen',key='1:listen'),10.04)
-        self.monotonic=10.04;self.ros_time=100.04
-        msg.header.stamp=NS(to_sec=lambda:100.04);node._image(msg)
-        self.assertEqual(self.aux_messages[-1]['colors'],['GREEN'])
-        self.assertEqual(self.aux_messages[-1]['source'],'full_frame')
-
-    def test_successfully_decoded_addressed_task_locks_roi_before_start_listen(self):
-        node=self.node();node.start_roi=StartLampROI(4);node.node_id=2;node.vehicle='follower_1'
-        node.turnaround=.6;node._next_tx_at=0.;received=[]
-        node.protocol=NS(receive=lambda frame,now:received.append(frame));node._flush=lambda:None
-        node.ros.loginfo=lambda *args:None;node.ros.logwarn=lambda *args:None
-        codec=make_codec('hue_1bit');frames=FrameCodec(8,8)
-        node.rx=Receiver(codec,frames,Timing())
-        wanted=Frame(Kind.WRITE,2,'001101001101001101001101')
-        sequence=('OFF','BLUE','OFF','BLUE','OFF')+codec.encode(frames.encode(wanted))+('OFF',)
-        for tick in range(345):
-            t=tick/30.;self.monotonic=10.+t;self.ros_time=100.+t
-            slot=int((t-1.)/.2) if t>=1. else -1
-            symbol=sequence[slot] if 0<=slot<len(sequence) else 'OFF'
-            node._image(self.image(self.ros_time,color=symbol))
-        self.assertEqual(received,[wanted])
-        self.assertTrue(node.start_roi.ready)
-        self.assertEqual(node.start_roi.support_pixels,4)
-        self.assertEqual(node.aux.command['mode'],'off')
-
-    def test_unlocked_camera_frames_cannot_train_background_or_decode(self):
-        node=self.node();node.require_exposure_lock=True;node.exposure_locked=False
-        node.vision.reset_background()
-        node._image(self.image(color='GREEN'))
-        self.assertEqual(node.vision._count,0)
-        self.assertEqual(len(node.rx.history),0)
-        self.assertFalse(node.ready)
-        node._exposure_locked(NS(data=True))
-        self.monotonic=10.04;self.ros_time=100.04
-        node._image(self.image(100.04,color='OFF'))
-        self.assertEqual(node.vision._count,1)
-        self.assertTrue(node.ready)
 
 
 if __name__ == '__main__':

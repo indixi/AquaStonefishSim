@@ -96,7 +96,7 @@ class PipelineLaunchTests(unittest.TestCase):
         self.assertEqual(arguments(simulator)["scenario_description"],"$(arg data_dir)/task_communication.scn")
         self.assertEqual(self.root.find("arg[@name='scene_file']").get("value"),"$(arg data_dir)/shared_scene.json")
         self.assertEqual(self.root.find("arg[@name='catalog_file']").get("value"),"$(arg data_dir)/task_catalog.json")
-        self.assertEqual(self.root.find("arg[@name='data_dir']").get("default"),"$(env HOME)/.ros/multi_cooperate/pipeline_close")
+        self.assertEqual(self.root.find("arg[@name='data_dir']").get("default"),"$(env HOME)/.ros/multi_cooperate/pipeline_baseline_517f350")
         for node in self.root.findall("node"):
             trial=node.find("param[@name='trial_file']")
             if trial is not None:self.assertEqual(trial.get("value"),"$(arg data_dir)/trial.json")

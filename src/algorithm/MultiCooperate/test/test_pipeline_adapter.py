@@ -8,7 +8,6 @@ from test_allocation import fixture
 from multi_cooperate.task_encoding.catalog import build_catalog
 from multi_cooperate.task_encoding.codec import TaskCodec
 from multi_cooperate.communication.pipeline import PipelineEndpoint,encode_start,decode_result
-from multi_cooperate.scenario_helpers.signals import ScenarioSignals
 
 class PipelineAdapterTest(unittest.TestCase):
     def adapter(self):
@@ -61,17 +60,5 @@ class PipelineAdapterTest(unittest.TestCase):
         node.on_event(self.event('DATA_RECEIVED','stop-2',node.endpoint.codec.encode_stop(1)))
         self.assertEqual([r.operation for r in sent],[4,4])
         self.assertEqual([s.data for s in stops],['complete'])
-
-    def test_only_own_current_broadcast_completion_opens_response_window(self):
-        node,_,decisions,_=self.adapter();node.identity=1
-        node.signals=ScenarioSignals(1);node.signals.update(1,'armed',True,0);node.signals.begin_start(8.)
-        event=NS(node_id=2,peer_id=0,kind='AUXILIARY_SENT',request_id='1:pulse',bits='',detail='pulse')
-        node.on_event(event)
-        self.assertIsNone(node.signals.start_sent_at)
-        event.node_id=1;event.request_id='0:pulse';node.on_event(event)
-        self.assertIsNone(node.signals.start_sent_at)
-        event.request_id='1:pulse';node.on_event(event)
-        self.assertEqual(node.signals.start_sent_at,10.)
-        self.assertEqual(decisions,[])  # local TX completion cannot replace optical peer evidence
 
 if __name__=='__main__':unittest.main()

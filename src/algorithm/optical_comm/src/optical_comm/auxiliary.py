@@ -5,7 +5,6 @@ import math
 class AuxiliaryLights:
     def __init__(self):
         self.command={'mode':'off','key':''};self.started=0.;self.expires=0.
-        self._green_output=False;self._completion_sent=False
 
     def accept(self,command,now,not_before=None):
         c=dict(command);mode=c.get('mode')
@@ -18,22 +17,8 @@ class AuxiliaryLights:
         if mode=='sync':
             if type(c.get('pairs')) is not int or not 2<=c['pairs']<=8:raise ValueError('invalid sync pair count')
             if type(c.get('period')) not in (int,float) or not math.isfinite(c['period']) or not .05<=c['period']<=1:raise ValueError('invalid sync period')
-        if c!=self.command:
-            self.started=max(now,now if not_before is None else not_before)
-            self._green_output=False;self._completion_sent=False
+        if c!=self.command:self.started=max(now,now if not_before is None else not_before)
         self.command=c;self.expires=now+1.
-
-    def output(self,now,symbol):
-        """Called only after the adapter applies our lamp output, not data TX."""
-        if not self.monitoring(now) or self.command['mode']!='pulse':return None
-        t=now-self.started;c=self.command
-        if c['off_seconds']<=t<c['off_seconds']+c['green_seconds'] and symbol=='GREEN':
-            self._green_output=True
-        if (not self._completion_sent and self._green_output and symbol=='OFF'
-                and t>=c['off_seconds']+c['green_seconds']+c['tail_seconds']):
-            self._completion_sent=True
-            return c['key']
-        return None
 
     def monitoring(self,now):return now<self.expires and self.command['mode']!='off'
 

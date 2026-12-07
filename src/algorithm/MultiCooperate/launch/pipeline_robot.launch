@@ -3,7 +3,6 @@
   <arg name="scene_file"/><arg name="catalog_file"/><arg name="mission_file"/>
   <arg name="execution_file"/><arg name="output_dir"/>
   <arg name="codec"/><arg name="camera_exposure_ev"/><arg name="vision_min_pixels"/>
-  <arg name="camera_exposure_lock" default="false"/>
   <arg name="startup_timeout"/><arg name="round_timeout"/>
   <arg name="scene_auxiliary" default="true"/>
   <arg name="auxiliary_config" default="$(find multi_cooperate)/config/communication/scenario_helpers.yaml"/>
@@ -15,7 +14,6 @@
     <arg name="auxiliary_config" value="$(arg auxiliary_config)"/>
     <arg name="vision_min_pixels" value="$(arg vision_min_pixels)"/>
     <arg name="exposure_compensation_ev" value="$(arg camera_exposure_ev)"/>
-    <arg name="require_exposure_lock" value="$(arg camera_exposure_lock)"/>
     <arg name="profile_file" value="$(find optical_comm)/config/hue.yaml"/><arg name="codec" value="$(arg codec)"/>
   </include>
   <include file="$(find multi_cooperate)/launch/robot_execution.launch">

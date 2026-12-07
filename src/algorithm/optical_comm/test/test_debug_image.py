@@ -26,9 +26,7 @@ class DebugImageTest(unittest.TestCase):
             node._publish_debug(message,raw,2.,"TX (RX paused)")
         self.assertEqual(len(outputs),2)
         self.assertIs(outputs[0].header,message.header)
-        self.assertEqual(outputs[0].pixels.shape[1:],mask.shape[1:])
-        self.assertGreater(outputs[0].pixels.shape[0],mask.shape[0])
-        self.assertTrue(np.array_equal(outputs[0].pixels[-mask.shape[0]:],mask))
+        self.assertTrue(np.array_equal(outputs[0].pixels,mask))
         self.assertFalse(outputs[1].pixels.any())
         self.assertIn("TX (RX paused)",labels)
 

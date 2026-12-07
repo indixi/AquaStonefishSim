@@ -51,22 +51,11 @@ class TaskLaunchTests(unittest.TestCase):
     def test_camera_exposure_is_in_scene_and_has_three_rviz_images(self):
         with tempfile.TemporaryDirectory() as d:
             args=(PACKAGE/"config/communication",PACKAGE/"config/mission.yaml",AQUAFLOW,d)
-            prepare_communication(*args,exposure_ev=-3.0,exposure_lock=True)
+            prepare_communication(*args,exposure_ev=-3.0)
             root=ET.parse(Path(d)/"task_communication.scn").getroot()
             for robot in root.findall("robot"):
                 camera=robot.find("sensor[@type='camera']")
                 self.assertEqual(float(camera.find("ros_exposure").get("compensation_ev")),-3.0)
-                warmup=int(camera.find('ros_exposure').get('lock_after_frames'))
-                # Engine exposure starts at 1 and adapts by 0.1 per rendered
-                # image. Check the startup bias at the darkest exposure target
-                # represented by its [-1, 11] log-luminance histogram, rather
-                # than freezing the initial transient behind tonemap's clamp.
-                target=1.0/(1.2*8.0*2.0**11)
-                exposure=1.0
-                for _ in range(warmup+1):  # includes initial EV-setting frame
-                    exposure+=(target-exposure)*0.1
-                self.assertLess(abs(exposure-target)/target,0.01,
-                                'exposure locked before startup bias settled')
             with self.assertRaises(ValueError):prepare_communication(*args,exposure_ev=float("nan"))
         import yaml
         view=yaml.safe_load((PACKAGE/"rviz/task_communication.rviz").read_text())
@@ -80,45 +69,6 @@ class TaskLaunchTests(unittest.TestCase):
                 self.assertEqual(include.find("arg[@name='exposure_compensation_ev']").get("value"),"$(arg camera_exposure_ev)")
                 self.assertEqual(include.find("arg[@name='vision_min_pixels']").get("value"),"$(arg vision_min_pixels)")
                 self.assertEqual(include.find("arg[@name='frame_format']").get("value"),"whole_task")
-                self.assertEqual(include.find("arg[@name='require_exposure_lock']").get("value"),'$(arg camera_exposure_lock)')
-
-    def test_exposure_comparison_rebuilds_scene_without_changing_catalog(self):
-        for dynamic in (False,True):
-            with self.subTest(dynamic=dynamic),tempfile.TemporaryDirectory() as d:
-                args=(PACKAGE/'config/communication',PACKAGE/'config/mission.yaml',AQUAFLOW,d)
-                prepare_communication(*args,dynamic=dynamic,exposure_lock=True)
-                scene=(Path(d)/'shared_scene.json').read_bytes()
-                catalog=(Path(d)/'task_catalog.json').read_bytes()
-                prepare_communication(*args,dynamic=dynamic,led_radius=.012)
-                root=ET.parse(Path(d)/'task_communication.scn').getroot()
-                cameras=root.findall("robot/sensor[@type='camera']/ros_exposure")
-                self.assertEqual(len(cameras),3)
-                self.assertTrue(all(c.get('lock_after_frames') is None for c in cameras))
-                self.assertTrue(all(float(c.get('compensation_ev'))==-2 for c in cameras))
-                lights=root.findall('robot/light/specs')
-                self.assertEqual(len(lights),24)
-                self.assertTrue(all(float(l.get('radius'))==.012 for l in lights))
-                self.assertEqual((Path(d)/'shared_scene.json').read_bytes(),scene)
-                self.assertEqual((Path(d)/'task_catalog.json').read_bytes(),catalog)
-                prepare_communication(*args,dynamic=dynamic,exposure_lock=True)
-                root=ET.parse(Path(d)/'task_communication.scn').getroot()
-                self.assertTrue(all(c.get('lock_after_frames')=='180' for c in root.findall("robot/sensor[@type='camera']/ros_exposure")))
-                self.assertTrue(all(float(l.get('radius'))==.018 for l in root.findall('robot/light/specs')))
-
-    def test_both_entry_points_wire_exposure_and_radius_to_generation(self):
-        for name in ('pipeline.launch','task_communication.launch'):
-            root=ET.parse(PACKAGE/'launch'/name).getroot()
-            self.assertEqual(root.find("arg[@name='camera_exposure_lock']").get('default'),'false')
-            self.assertEqual(root.find("arg[@name='led_radius']").get('default'),'0.018')
-            command=next(p.get('command') for p in root.findall('param') if p.get('command'))
-            self.assertIn('--exposure-lock "$(arg camera_exposure_lock)"',command)
-            self.assertIn('--led-radius "$(arg led_radius)"',command)
-            for inc in root.findall('include'):
-                if 'pipeline_robot.launch' in inc.get('file'):
-                    self.assertEqual(inc.find("arg[@name='camera_exposure_lock']").get('value'),'$(arg camera_exposure_lock)')
-        robot=ET.parse(PACKAGE/'launch/pipeline_robot.launch').getroot()
-        opt=robot.find("include[@file='$(find optical_comm)/launch/robot_comm.launch']")
-        self.assertEqual(opt.find("arg[@name='require_exposure_lock']").get('value'),'$(arg camera_exposure_lock)')
 
     def test_new_launch_has_no_motion_or_truth_nodes(self):
         root=ET.parse(PACKAGE/"launch/task_communication.launch").getroot()
