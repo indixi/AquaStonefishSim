@@ -106,6 +106,8 @@ class OpticalCommNode:
                       self.role,self.node_id,self.timing.period,self.timing.preamble_pairs,self.timing.guard_symbols,
                       protocol_cfg.ack_timeout,protocol_cfg.read_timeout)
         if self.require_exposure_lock:rospy.loginfo('[等待曝光锁定] %s 相机确认后才采集背景并允许通信',self.vehicle)
+        elif self.expected_exposure_ev is not None:
+            rospy.loginfo('[曝光模式] %s 不要求曝光锁定，EV=%s',self.vehicle,self.expected_exposure_ev)
 
     @property
     def ready(self):
@@ -318,6 +320,8 @@ class OpticalCommNode:
                'GRAY=hue filtered:%d (not UNKNOWN); BLACK=not selected'%diagnostics.get('rejected_hue_pixels',0)]
         if getattr(self,'require_exposure_lock',False):
             lines.append('EXPOSURE=%s EV=%s'%('LOCKED' if self.exposure_locked else 'WARMUP',self.applied_exposure_ev))
+        else:
+            lines.append('EXPOSURE_LOCK=NOT_REQUESTED EV=%s'%getattr(self,'applied_exposure_ev',None))
         roi=getattr(self,'start_roi',None)
         if observation is not None and roi is not None and self.aux.command.get('purpose')=='start':
             selected=roi.counts(detector.symbol_image)
@@ -325,8 +329,12 @@ class OpticalCommNode:
             if roi.ready and roi.mask.shape==canvas.shape[:2]:
                 contours,_=cv2.findContours(roi.mask.astype(np.uint8),cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
                 cv2.drawContours(canvas,contours,-1,(255,255,255),1)
+        # Keep diagnostics outside the sensor image so small lamp/reflection
+        # pixels near the top remain visible at their original coordinates.
+        header=np.zeros((len(lines)*22+10,canvas.shape[1],3),dtype=np.uint8)
         for i,line in enumerate(lines):
-            cv2.putText(canvas,line,(8,20+i*20),cv2.FONT_HERSHEY_SIMPLEX,.45,(255,255,255),1,cv2.LINE_AA)
+            cv2.putText(header,line,(8,20+i*22),cv2.FONT_HERSHEY_SIMPLEX,.45,(255,255,255),1,cv2.LINE_AA)
+        canvas=np.concatenate((header,canvas),axis=0)
         result=self.cv.cv2_to_imgmsg(canvas,encoding="bgr8");result.header=message.header
         self.debug_images.publish(result);self._last_debug=now
 

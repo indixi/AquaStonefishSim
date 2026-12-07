@@ -13,8 +13,11 @@ from multi_cooperate.experiments.trial import sample_trial
 from .stonefish_scene import build_preview
 
 def prepare_communication(config_dir,mission_file,aquaflow,data_dir,round_id=1,led_illuminance=500.0,exposure_ev=-2.0,
-                          dynamic=False,trial_seed=100,trial_id="1"):
+                          dynamic=False,trial_seed=100,trial_id="1",exposure_lock=False,led_radius=.018):
     if type(dynamic) is not bool:raise ValueError("dynamic must be a boolean")
+    if type(exposure_lock) is not bool:raise ValueError("exposure_lock must be a boolean")
+    if type(led_radius) not in (int,float) or not math.isfinite(led_radius) or led_radius<.01:
+        raise ValueError("LED radius must be finite and at least 0.01 metres")
     if type(exposure_ev) not in (int,float) or not math.isfinite(exposure_ev) or not -12<=exposure_ev<=12:
         raise ValueError("camera exposure compensation must be finite EV in [-12,12]")
     if not math.isfinite(led_illuminance) or led_illuminance<=0:raise ValueError("invalid LED illuminance")
@@ -75,6 +78,7 @@ def prepare_communication(config_dir,mission_file,aquaflow,data_dir,round_id=1,l
                 if old.get("name")==look.get("name"):looks.remove(old)
             looks.append(copy.deepcopy(look))
         optical=model.find("robot")
+        for specs in optical.findall('light/specs'):specs.set('radius',str(float(led_radius)))
         if dynamic:
             # Keep the full tracking model's mass/buoyancy, six thrusters,
             # odometry and ROS control endpoints; replace only optical parts.
@@ -90,6 +94,7 @@ def prepare_communication(config_dir,mission_file,aquaflow,data_dir,round_id=1,l
             # frames can freeze the startup transient above tonemap's clamp.
             # 180 frames reduce that initial bias below 0.02% even at the
             # smallest target exposure in the engine's luminance histogram.
-            ET.SubElement(camera,"ros_exposure",compensation_ev=str(float(exposure_ev)),lock_after_frames='180')
+            exposure=ET.SubElement(camera,"ros_exposure",compensation_ev=str(float(exposure_ev)))
+            if exposure_lock:exposure.set('lock_after_frames','180')
     ET.ElementTree(root).write(output,encoding="utf-8",xml_declaration=True)
     return catalog["catalog_id"]

@@ -6,6 +6,7 @@
   <arg name="startup_timeout" default="120.0"/>
   <arg name="codec" default="hue_1bit"/>
   <arg name="camera_exposure_ev" default="-2.0"/>
+  <arg name="camera_exposure_lock" default="false"/><arg name="led_radius" default="0.018"/>
   <arg name="vision_min_pixels" default="4"/>
   <arg name="led_illuminance" default="500.0"/>
   <arg name="start_simulator" default="true"/>
@@ -15,7 +16,7 @@
   <param name="use_sim_time" value="false"/>
   <env name="PYTHONDONTWRITEBYTECODE" value="1"/>
   <param name="/multi_cooperate/prepared_task_catalog" type="str"
-         command="env PYTHONDONTWRITEBYTECODE=1 rosrun multi_cooperate prepare_task_communication.py --config &quot;$(arg config_dir)&quot; --mission &quot;$(arg mission_file)&quot; --aquaflow &quot;$(find aquaflow_stonefish)&quot; --output &quot;$(arg data_dir)&quot; --round-id &quot;$(arg round_id)&quot; --led-illuminance &quot;$(arg led_illuminance)&quot; --exposure-ev &quot;$(arg camera_exposure_ev)&quot;"/>
+         command="env PYTHONDONTWRITEBYTECODE=1 rosrun multi_cooperate prepare_task_communication.py --config &quot;$(arg config_dir)&quot; --mission &quot;$(arg mission_file)&quot; --aquaflow &quot;$(find aquaflow_stonefish)&quot; --output &quot;$(arg data_dir)&quot; --round-id &quot;$(arg round_id)&quot; --led-illuminance &quot;$(arg led_illuminance)&quot; --exposure-ev &quot;$(arg camera_exposure_ev)&quot; --exposure-lock &quot;$(arg camera_exposure_lock)&quot; --led-radius &quot;$(arg led_radius)&quot;"/>
   <include file="$(find stonefish_ros)/launch/simulator.launch" if="$(arg start_simulator)">
     <arg name="simulation_data" value="$(find aquaflow_stonefish)/model"/>
     <arg name="scenario_description" value="$(arg data_dir)/task_communication.scn"/>
@@ -23,7 +24,7 @@
   </include>
   <include file="$(find optical_comm)/launch/robot_comm.launch">
     <arg name="vehicle_name" value="leader"/><arg name="node_id" value="1"/><arg name="role" value="leader"/>
-    <arg name="require_exposure_lock" value="true"/>
+    <arg name="require_exposure_lock" value="$(arg camera_exposure_lock)"/>
     <arg name="frame_format" value="whole_task"/>
     <arg name="vision_min_pixels" value="$(arg vision_min_pixels)"/>
     <arg name="exposure_compensation_ev" value="$(arg camera_exposure_ev)"/>
@@ -37,7 +38,7 @@
   </node>
   <include file="$(find optical_comm)/launch/robot_comm.launch">
     <arg name="vehicle_name" value="follower_1"/><arg name="node_id" value="2"/><arg name="role" value="follower"/>
-    <arg name="require_exposure_lock" value="true"/>
+    <arg name="require_exposure_lock" value="$(arg camera_exposure_lock)"/>
     <arg name="frame_format" value="whole_task"/>
     <arg name="vision_min_pixels" value="$(arg vision_min_pixels)"/>
     <arg name="exposure_compensation_ev" value="$(arg camera_exposure_ev)"/>
@@ -49,7 +50,7 @@
   </node>
   <include file="$(find optical_comm)/launch/robot_comm.launch">
     <arg name="vehicle_name" value="follower_2"/><arg name="node_id" value="3"/><arg name="role" value="follower"/>
-    <arg name="require_exposure_lock" value="true"/>
+    <arg name="require_exposure_lock" value="$(arg camera_exposure_lock)"/>
     <arg name="frame_format" value="whole_task"/>
     <arg name="vision_min_pixels" value="$(arg vision_min_pixels)"/>
     <arg name="exposure_compensation_ev" value="$(arg camera_exposure_ev)"/>
