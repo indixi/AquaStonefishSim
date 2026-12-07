@@ -1,5 +1,5 @@
 <launch>
-  <arg name="data_dir" default="$(env HOME)/.ros/multi_cooperate/communication_baseline_517f350"/>
+  <arg name="data_dir" default="$(env HOME)/.ros/multi_cooperate/communication_near_bright_v1"/>
   <arg name="config_dir" default="$(find multi_cooperate)/config/communication"/>
   <arg name="mission_file" default="$(find multi_cooperate)/config/mission.yaml"/>
   <arg name="round_id" default="1"/>
@@ -7,7 +7,7 @@
   <arg name="codec" default="hue_1bit"/>
   <arg name="camera_exposure_ev" default="-2.0"/>
   <arg name="vision_min_pixels" default="4"/>
-  <arg name="led_illuminance" default="500.0"/>
+  <arg name="led_illuminance" default="750.0"/>
   <arg name="start_simulator" default="true"/>
   <arg name="start_rviz" default="true"/>
   <arg name="scene_file" default="$(arg data_dir)/shared_scene.json"/>

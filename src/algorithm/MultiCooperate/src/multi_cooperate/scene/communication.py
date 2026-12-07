@@ -12,7 +12,7 @@ from multi_cooperate.task_encoding.codec import TaskCodec
 from multi_cooperate.experiments.trial import sample_trial
 from .stonefish_scene import build_preview
 
-def prepare_communication(config_dir,mission_file,aquaflow,data_dir,round_id=1,led_illuminance=500.0,exposure_ev=-2.0,
+def prepare_communication(config_dir,mission_file,aquaflow,data_dir,round_id=1,led_illuminance=750.0,exposure_ev=-2.0,
                           dynamic=False,trial_seed=100,trial_id="1"):
     if type(dynamic) is not bool:raise ValueError("dynamic must be a boolean")
     if type(exposure_ev) not in (int,float) or not math.isfinite(exposure_ev) or not -12<=exposure_ev<=12:

@@ -8,7 +8,7 @@ def main():
     p=argparse.ArgumentParser()
     for name in ("config","mission","aquaflow","output"):p.add_argument("--"+name,required=True)
     p.add_argument("--round-id",type=int,default=1)
-    p.add_argument("--led-illuminance",type=float,default=500.0)
+    p.add_argument("--led-illuminance",type=float,default=750.0)
     p.add_argument("--exposure-ev",type=float,default=-2.0)
     p.add_argument("--dynamic",action="store_true")
     p.add_argument("--trial-seed",type=int,default=100)
