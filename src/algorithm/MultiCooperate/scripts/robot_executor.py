@@ -9,6 +9,7 @@ import rospy
 from geometry_msgs.msg import TwistStamped,PoseStamped
 from nav_msgs.msg import Odometry,Path as RosPath
 from std_msgs.msg import String,Bool
+from std_srvs.srv import SetBool,SetBoolResponse
 from visualization_msgs.msg import MarkerArray,Marker
 from multi_cooperate.interfaces import load_scene
 from multi_cooperate.execution.follower import RouteExecutor
@@ -29,14 +30,39 @@ class ExecutorNode:
         self.lock=threading.RLock();self.odom={};self.pending=None;self.executor=None
         self.standby=StandbyHold(self.scene,self.name,self.config) if rospy.get_param("~hold_before_task",False) else None
         self.current_round=None;self.arrived=False;self.found=False;self.stopped=False;self.terminal_hold=False;self.error=None
+        self.communication_paused=False;self.command_generation=0
         self.last_time=None;self.last_status=0.0;self.track=RosPath();self.track.header.frame_id="world_ned"
         self.velocity=rospy.Publisher("control/reference_velocity",TwistStamped,queue_size=1)
         self.status=rospy.Publisher("mission/status",String,queue_size=1,latch=True)
         self.markers=rospy.Publisher("planning/markers",MarkerArray,queue_size=1,latch=True)
         self.actual=rospy.Publisher("planning/actual",RosPath,queue_size=1,latch=True)
         self.subs=[rospy.Subscriber("/"+name+"/odometry",Odometry,self.observe,callback_args=name,queue_size=1) for name in self.names]
-        self.subs.extend([rospy.Subscriber("mission/decision",String,self.decide),rospy.Subscriber("mission/found",Bool,self.detect),rospy.Subscriber(rospy.get_param("~stop_topic","/multi_cooperate/mission/stop"),String,self.stop)])
+        self.subs.append(rospy.Subscriber("mission/found",Bool,self.detect))
+        self.subscribe_commands()
+        self.restart_service=rospy.Service('~communication_hold',SetBool,self.communication_hold)
         self.timer=rospy.Timer(rospy.Duration(0.05),self.tick);rospy.on_shutdown(self.shutdown)
+
+    def subscribe_commands(self):
+        generation=self.command_generation
+        self.decision_sub=rospy.Subscriber('mission/decision',String,lambda msg:self.decide(msg,generation))
+        self.stop_sub=rospy.Subscriber(rospy.get_param('~stop_topic','/multi_cooperate/mission/stop'),
+                                      String,lambda msg:self.stop(msg,generation))
+
+    def communication_hold(self,request):
+        with self.lock:
+            if self.standby is None or self.current_round is not None or self.executor is not None or self.pending is not None:
+                return SetBoolResponse(success=False,message='communication restart requires an executor that has not departed')
+            if request.data:
+                if not self.communication_paused:
+                    self.communication_paused=True;self.command_generation+=1
+                    self.decision_sub.unregister();self.stop_sub.unregister()
+                # Keep the existing station-keeping controller alive; only
+                # remove the pre-departure failure latch and block old STARTs.
+                self.stopped=False;self.terminal_hold=False;self.error=None
+            elif self.communication_paused:
+                self.communication_paused=False
+                self.subscribe_commands()  # Old task publishers have exited.
+            return SetBoolResponse(success=True,message='communication held' if request.data else 'communication released')
     def observe(self,msg,name):
         with self.lock:
             self.odom[name]=msg
@@ -44,14 +70,16 @@ class ExecutorNode:
                 p=PoseStamped();p.header=msg.header;p.pose=msg.pose.pose
                 if not self.track.poses or math.hypot(p.pose.position.x-self.track.poses[-1].pose.position.x,p.pose.position.y-self.track.poses[-1].pose.position.y)>.05:
                     self.track.poses.append(p);self.track.poses=self.track.poses[-4000:]
-    def decide(self,msg):
+    def decide(self,msg,generation=None):
         with self.lock:
+            if getattr(self,'communication_paused',False) or (generation is not None and generation!=self.command_generation):return
             d=json.loads(msg.data)
             if d.get("round_id")!=self.current_round:self.pending=d
     def detect(self,msg):
         with self.lock:self.found=self.found or msg.data
-    def stop(self,msg):
+    def stop(self,msg,generation=None):
         with self.lock:
+            if getattr(self,'communication_paused',False) or (generation is not None and generation!=self.command_generation):return
             if msg.data not in ("complete", "failed"):return
             # Completion is a coordinator decision, independent of local drift
             # between publishing arrival and receiving this terminal message.
@@ -120,7 +148,8 @@ class ExecutorNode:
                 self.status.publish(String(data=json.dumps(dict(round_id=self.current_round,phase="error",arrived=False,error=self.error))))
                 rospy.logerr_throttle(2,"%s execution error: %s",self.name,self.error)
     def publish_waiting(self,now,ready):
-        self.status.publish(String(data=json.dumps(dict(round_id=None,phase="waiting_task",arrived=False,ready=ready))))
+        self.status.publish(String(data=json.dumps(dict(round_id=None,phase="waiting_task",arrived=False,
+                                                       ready=ready and not getattr(self,'communication_paused',False)))))
         self.last_status=now.to_sec()
     def invalidate_standby(self,now):
         if self.executor is None and getattr(self,"standby",None) is not None:

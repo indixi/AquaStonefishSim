@@ -12,7 +12,7 @@ hue_vision:
   background_frames: 8
   min_pixels: 8
   minimum_change: 15
-  minimum_value: 40
+  minimum_value: 80
   minimum_saturation: 0.35
   dominance: 0.7
   centers: {BLUE: 240.0, BLUE_CYAN: 200.0, CYAN_GREEN: 160.0, GREEN: 120.0}

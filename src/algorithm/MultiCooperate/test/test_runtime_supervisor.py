@@ -105,12 +105,12 @@ class RuntimeSupervisorTests(unittest.TestCase):
         self.assertTrue(self.runtime.stopped)
         self.assertEqual(self.processes, [])
 
-    def test_external_simulator_cannot_be_claimed_reset(self):
+    def test_disabled_supervisor_refuses_restart(self):
         runtime = RuntimeSupervisor(self.start, self.stop, restart_allowed=False)
         runtime.step()
         success, message = runtime.request_restart()
         self.assertFalse(success)
-        self.assertIn('start_simulator', message)
+        self.assertIn('disabled', message)
         self.assertEqual(len(self.processes), 1)
 
     def test_unverifiable_exit_refuses_new_run(self):

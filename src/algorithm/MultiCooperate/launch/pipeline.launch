@@ -1,5 +1,5 @@
 <launch>
-  <!-- Public entry: the supervisor owns the complete restartable experiment. -->
+  <!-- Public entry: world/control persist; the supervisor owns only communication sessions. -->
   <arg name="data_dir" default="$(env HOME)/.ros/multi_cooperate/pipeline_near_bright_v2"/>
   <arg name="config_dir" default="$(find multi_cooperate)/config/communication"/>
   <arg name="mission_file" default="$(find multi_cooperate)/config/mission.yaml"/>
@@ -11,8 +11,40 @@
   <arg name="codec" default="hue_1bit"/><arg name="camera_exposure_ev" default="-2.0"/>
   <arg name="vision_min_pixels" default="4"/><arg name="led_illuminance" default="750.0"/>
   <arg name="start_simulator" default="true"/><arg name="start_rviz" default="true"/><arg name="show_target" default="true"/>
+  <arg name="scene_file" value="$(arg data_dir)/shared_scene.json"/>
+  <arg name="catalog_file" value="$(arg data_dir)/task_catalog.json"/>
   <param name="use_sim_time" value="false"/>
   <env name="PYTHONDONTWRITEBYTECODE" value="1"/>
+  <param name="/multi_cooperate/prepared_pipeline_catalog" type="str"
+    command="env PYTHONDONTWRITEBYTECODE=1 rosrun multi_cooperate prepare_task_communication.py --dynamic --config &quot;$(arg config_dir)&quot; --mission &quot;$(arg mission_file)&quot; --aquaflow &quot;$(find aquaflow_stonefish)&quot; --output &quot;$(arg data_dir)&quot; --trial-seed &quot;$(arg trial_seed)&quot; --trial-id &quot;$(arg trial_id)&quot; --led-illuminance &quot;$(arg led_illuminance)&quot; --exposure-ev &quot;$(arg camera_exposure_ev)&quot;"/>
+  <include file="$(find stonefish_ros)/launch/simulator.launch" if="$(arg start_simulator)">
+    <arg name="simulation_data" value="$(find aquaflow_stonefish)/model"/>
+    <arg name="scenario_description" value="$(arg data_dir)/task_communication.scn"/>
+    <arg name="simulation_rate" value="100"/>
+  </include>
+  <include file="$(find multi_cooperate)/launch/robot_execution.launch">
+    <arg name="robot" value="leader"/><arg name="scene_file" value="$(arg scene_file)"/>
+    <arg name="execution_file" value="$(arg execution_file)"/><arg name="hold_before_task" value="true"/>
+    <arg name="stop_topic" value="/leader/mission/stop"/>
+  </include>
+  <include file="$(find multi_cooperate)/launch/robot_execution.launch">
+    <arg name="robot" value="follower_1"/><arg name="scene_file" value="$(arg scene_file)"/>
+    <arg name="execution_file" value="$(arg execution_file)"/><arg name="hold_before_task" value="true"/>
+    <arg name="stop_topic" value="/follower_1/mission/stop"/>
+  </include>
+  <include file="$(find multi_cooperate)/launch/robot_execution.launch">
+    <arg name="robot" value="follower_2"/><arg name="scene_file" value="$(arg scene_file)"/>
+    <arg name="execution_file" value="$(arg execution_file)"/><arg name="hold_before_task" value="true"/>
+    <arg name="stop_topic" value="/follower_2/mission/stop"/>
+  </include>
+  <node pkg="multi_cooperate" type="target_evaluator.py" name="target_evaluator" output="screen" required="true">
+    <param name="scene_file" value="$(arg scene_file)"/><param name="trial_file" value="$(arg data_dir)/trial.json"/>
+  </node>
+  <node pkg="multi_cooperate" type="visualization_node.py" name="search_visualization" output="screen" required="true">
+    <param name="scene_file" value="$(arg scene_file)"/><param name="trial_file" value="$(arg data_dir)/trial.json"/>
+    <param name="show_target" value="$(arg show_target)"/><param name="live" value="true"/>
+  </node>
+  <node pkg="rviz" type="rviz" name="search_rviz" args="-d $(find multi_cooperate)/rviz/pipeline.rviz" if="$(arg start_rviz)"/>
   <node pkg="multi_cooperate" type="pipeline_supervisor.py" name="pipeline_supervisor" output="screen" required="true">
     <param name="runtime_launch" value="$(find multi_cooperate)/launch/pipeline_runtime.launch"/>
     <param name="launch_arguments/data_dir" type="str" value="$(arg data_dir)"/>

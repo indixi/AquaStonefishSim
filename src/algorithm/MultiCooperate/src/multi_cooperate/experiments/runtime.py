@@ -41,7 +41,7 @@ class RuntimeSupervisor:
             if self._closing:
                 return False, 'supervisor is shutting down'
             if not self._restart_allowed:
-                return False, 'restart requires start_simulator:=true to reset robot poses'
+                return False, 'restart is disabled'
             if self._phase == 'stop_failed':
                 return False, 'old runtime has not exited; no second runtime will be started'
             if self._pending or self._phase == 'stopping':
@@ -49,7 +49,7 @@ class RuntimeSupervisor:
             self._pending = True
             self._phase = 'queued'
             self._error = ''
-            return True, 'restart accepted: reset simulator and all nodes, then start round 1; scene/trial reused'
+            return True, 'communication restart accepted: resend round 1; simulator, controllers and robot poses are preserved'
 
     def shutdown(self):
         with self._lock:

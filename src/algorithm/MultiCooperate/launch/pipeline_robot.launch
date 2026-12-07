@@ -5,6 +5,7 @@
   <arg name="codec"/><arg name="camera_exposure_ev"/><arg name="vision_min_pixels"/>
   <arg name="startup_timeout"/><arg name="round_timeout"/>
   <arg name="scene_auxiliary" default="true"/>
+  <arg name="start_execution" default="true"/>
   <arg name="auxiliary_config" default="$(find multi_cooperate)/config/communication/scenario_helpers.yaml"/>
   <include file="$(find optical_comm)/launch/robot_comm.launch">
     <arg name="vehicle_name" value="$(arg robot)"/><arg name="node_id" value="$(arg node_id)"/><arg name="role" value="$(arg role)"/>
@@ -16,7 +17,7 @@
     <arg name="exposure_compensation_ev" value="$(arg camera_exposure_ev)"/>
     <arg name="profile_file" value="$(find optical_comm)/config/hue.yaml"/><arg name="codec" value="$(arg codec)"/>
   </include>
-  <include file="$(find multi_cooperate)/launch/robot_execution.launch">
+  <include file="$(find multi_cooperate)/launch/robot_execution.launch" if="$(arg start_execution)">
     <arg name="robot" value="$(arg robot)"/><arg name="scene_file" value="$(arg scene_file)"/>
     <arg name="execution_file" value="$(arg execution_file)"/><arg name="hold_before_task" value="true"/>
     <arg name="stop_topic" value="/$(arg robot)/mission/stop"/>
