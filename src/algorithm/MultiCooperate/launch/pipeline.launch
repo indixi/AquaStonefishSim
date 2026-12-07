@@ -13,13 +13,14 @@
   <arg name="start_simulator" default="true"/><arg name="start_rviz" default="true"/><arg name="show_target" default="true"/>
   <arg name="scene_file" value="$(arg data_dir)/shared_scene.json"/>
   <arg name="catalog_file" value="$(arg data_dir)/task_catalog.json"/>
+  <arg name="allocated_mission" value="$(arg data_dir)/leader_mission.yaml"/>
   <param name="use_sim_time" value="false"/>
   <env name="PYTHONDONTWRITEBYTECODE" value="1"/>
   <include file="$(find multi_cooperate)/launch/communication_diagnostics.launch">
     <arg name="data_dir" value="$(arg data_dir)"/>
   </include>
   <param name="/multi_cooperate/prepared_pipeline_catalog" type="str"
-    command="env PYTHONDONTWRITEBYTECODE=1 rosrun multi_cooperate prepare_task_communication.py --dynamic --config &quot;$(arg config_dir)&quot; --mission &quot;$(arg mission_file)&quot; --aquaflow &quot;$(find aquaflow_stonefish)&quot; --output &quot;$(arg data_dir)&quot; --trial-seed &quot;$(arg trial_seed)&quot; --trial-id &quot;$(arg trial_id)&quot; --led-illuminance &quot;$(arg led_illuminance)&quot; --exposure-ev &quot;$(arg camera_exposure_ev)&quot;"/>
+    command="env PYTHONDONTWRITEBYTECODE=1 rosrun multi_cooperate prepare_allocation.py --dynamic --config &quot;$(arg config_dir)&quot; --mission &quot;$(arg mission_file)&quot; --allocation &quot;$(find multi_cooperate)/config/allocation.yaml&quot; --task &quot;$(find multi_cooperate)/config/search_task.yaml&quot; --aquaflow &quot;$(find aquaflow_stonefish)&quot; --output &quot;$(arg data_dir)&quot; --trial-seed &quot;$(arg trial_seed)&quot; --trial-id &quot;$(arg trial_id)&quot; --led-illuminance &quot;$(arg led_illuminance)&quot; --exposure-ev &quot;$(arg camera_exposure_ev)&quot;"/>
   <include file="$(find stonefish_ros)/launch/simulator.launch" if="$(arg start_simulator)">
     <arg name="simulation_data" value="$(find aquaflow_stonefish)/model"/>
     <arg name="scenario_description" value="$(arg data_dir)/task_communication.scn"/>
@@ -52,7 +53,7 @@
     <param name="runtime_launch" value="$(find multi_cooperate)/launch/pipeline_runtime.launch"/>
     <param name="launch_arguments/data_dir" type="str" value="$(arg data_dir)"/>
     <param name="launch_arguments/config_dir" type="str" value="$(arg config_dir)"/>
-    <param name="launch_arguments/mission_file" type="str" value="$(arg mission_file)"/>
+    <param name="launch_arguments/mission_file" type="str" value="$(arg allocated_mission)"/>
     <param name="launch_arguments/execution_file" type="str" value="$(arg execution_file)"/>
     <param name="launch_arguments/scene_auxiliary" type="str" value="$(arg scene_auxiliary)"/>
     <param name="launch_arguments/auxiliary_config" type="str" value="$(arg auxiliary_config)"/>

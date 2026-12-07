@@ -36,6 +36,14 @@ def fixture():
 
 
 class AllocationTests(unittest.TestCase):
+    def test_entirely_empty_round_is_rejected(self):
+        scene, mission = fixture()
+        mission['rounds'].insert(0, dict(id=0, rendezvous_id=1, assignments={n: [] for n in NAMES}))
+        for index, row in enumerate(mission['rounds'], 1):
+            row['id'] = index
+        with self.assertRaisesRegex(ValueError, 'at least one region'):
+            validate_mission(scene, mission)
+
     def test_barrier(self):
         scene, config = fixture()
         c = RoundCoordinator(scene, config)

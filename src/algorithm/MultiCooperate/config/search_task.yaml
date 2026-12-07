@@ -1,0 +1,6 @@
+# Shared task assumptions for every allocation algorithm.
+# Current evaluator marks success upon entering the target region (P_D = 1).
+detection_probability: 1.0
+# Total team result-report exchange per round, NOT dispatch/START/STOP time.
+# This is a planning estimate; actual optical exchange remains event-driven.
+report_communication_s: 12.0

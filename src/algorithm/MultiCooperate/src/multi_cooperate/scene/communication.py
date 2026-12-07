@@ -12,6 +12,17 @@ from multi_cooperate.task_encoding.codec import TaskCodec
 from multi_cooperate.experiments.trial import sample_trial
 from .stonefish_scene import build_preview
 
+def prepare_shared_scene(config_dir,data_dir):
+    """Scene preparation independent of an allocation method or mission file."""
+    config_dir=Path(config_dir);data_dir=Path(data_dir)
+    data_dir.mkdir(parents=True,exist_ok=True)
+    scene_path=data_dir/"shared_scene.json"
+    if scene_path.exists():return load_scene(scene_path)
+    def read(name):return yaml.safe_load((config_dir/(name+".yaml")).read_text(encoding="utf-8"))
+    scene=generate_scene(*(read(n) for n in ("scene","robots","rendezvous","planning")))
+    save_scene(scene,scene_path)
+    return scene
+
 def prepare_communication(config_dir,mission_file,aquaflow,data_dir,round_id=1,led_illuminance=750.0,exposure_ev=-2.0,
                           dynamic=False,trial_seed=100,trial_id="1"):
     if type(dynamic) is not bool:raise ValueError("dynamic must be a boolean")
@@ -21,21 +32,17 @@ def prepare_communication(config_dir,mission_file,aquaflow,data_dir,round_id=1,l
     if type(round_id) is not int or not 1<=round_id<=31:raise ValueError("round_id must be 1..31")
     config_dir=Path(config_dir);data_dir=Path(data_dir);aquaflow=Path(aquaflow)
     data_dir.mkdir(parents=True,exist_ok=True)
-    scene_path=data_dir/"shared_scene.json";catalog_path=data_dir/"task_catalog.json"
-    if scene_path.exists():scene=load_scene(scene_path)
-    else:
-        def read(name):return yaml.safe_load((config_dir/(name+".yaml")).read_text(encoding="utf-8"))
-        scene=generate_scene(*(read(n) for n in ("scene","robots","rendezvous","planning")))
-        save_scene(scene,scene_path)
+    catalog_path=data_dir/"task_catalog.json"
+    scene=prepare_shared_scene(config_dir,data_dir)
     mission=yaml.safe_load(Path(mission_file).read_text(encoding="utf-8"));validate_mission(scene,mission)
-    if round_id not in [r["id"] for r in mission["rounds"]]:raise ValueError("round_id absent from fixed mission")
+    if round_id not in [r["id"] for r in mission["rounds"]]:raise ValueError("round_id absent from mission")
     expected=build_catalog(scene,mission)
     if catalog_path.exists():
         catalog=json.loads(catalog_path.read_text(encoding="utf-8"));validate_catalog(catalog,scene)
     else:
         catalog=expected
         with catalog_path.open("x",encoding="utf-8") as stream:json.dump(catalog,stream,ensure_ascii=False,indent=2)
-    # Preflight every fixed task before creating any ROS node.
+    # Preflight every task before creating any ROS node, independent of allocator.
     for row in mission["rounds"]:
         for name,visits in row["assignments"].items():
             codec=TaskCodec(catalog,scene,name)

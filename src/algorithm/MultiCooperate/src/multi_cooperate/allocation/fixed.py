@@ -38,6 +38,8 @@ def validate_mission(scene, config):
             raise ValueError(
                 "round requires a known rendezvous and an assignment for every robot"
             )
+        if not any(assignments.values()):
+            raise ValueError("each round must search at least one region")
         for visits in assignments.values():
             if not isinstance(visits, list):
                 raise ValueError("visits must be a list")

@@ -36,7 +36,8 @@ class PipelineLaunchTests(unittest.TestCase):
                    if p.get('name').startswith('launch_arguments/')}
         self.assertEqual(set(forwarded),set(runtime_args))
         for name,param in forwarded.items():
-            self.assertEqual(param.get('value'),'$(arg '+name+')')
+            expected='allocated_mission' if name=='mission_file' else name
+            self.assertEqual(param.get('value'),'$(arg '+expected+')')
             self.assertEqual(param.get('type'),'str')
         self.assertIn('scripts/pipeline_supervisor.py',(PACKAGE/'CMakeLists.txt').read_text())
 
@@ -124,7 +125,11 @@ class PipelineLaunchTests(unittest.TestCase):
 
     def test_dynamic_preparation_and_simulator_share_the_generated_scenario(self):
         command=self.world.find("param[@name='/multi_cooperate/prepared_pipeline_catalog']").get("command")
-        self.assertIn("prepare_task_communication.py --dynamic",command)
+        self.assertIn("prepare_allocation.py --dynamic",command)
+        self.assertIn('config/allocation.yaml',command)
+        self.assertIn('config/search_task.yaml',command)
+        self.assertEqual(self.world.find("arg[@name='allocated_mission']").get('value'),
+                         '$(arg data_dir)/leader_mission.yaml')
         for flag in ("--trial-seed","--trial-id","--exposure-ev","--led-illuminance"):
             self.assertIn(flag,command)
         self.assertIn('--output "$(arg data_dir)"',command)
