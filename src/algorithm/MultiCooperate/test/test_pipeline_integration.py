@@ -12,7 +12,7 @@ from multi_cooperate.task_encoding.catalog import build_catalog
 from multi_cooperate.task_encoding.codec import TaskCodec
 from multi_cooperate.communication.pipeline import PipelineEndpoint,LeaderPipeline
 from optical_comm.codecs import make_codec
-from optical_comm.protocol.frame import FrameCodec,Kind
+from optical_comm.protocol.frame import FrameCodec,Kind,ResultCodec
 from optical_comm.protocol.state_machine import Protocol,ProtocolConfig
 from optical_comm.physical.link import Transmitter,Timing
 
@@ -31,7 +31,8 @@ class PipelineIntegrationTest(unittest.TestCase):
         cfg=ProtocolConfig(ack_timeout=7.,read_timeout=10.,app_timeout=2.,max_retries=1)
         protocols={i:Protocol('leader' if i==1 else 'follower',i,config=cfg,
                               max_payload_bits=255,ack_after_accept=True) for i in by_id}
-        frames=FrameCodec(8,8);tx=Transmitter(make_codec('hue_1bit'),frames,Timing())
+        frames=FrameCodec(8,8);results=ResultCodec(len(scene['regions']),len(scene['regions']))
+        tx=Transmitter(make_codec('hue_1bit'),frames,Timing(),result_frames=results)
         target_id=mission['rounds'][1]['assignments']['follower_2'][0]['region_id']
         target=next(r['vertices'] for r in scene['regions'] if r['id']==target_id)
         docks=scene['rendezvous'][0]['poses'];active=None;dropped=False;dropped_stop=False;sent=[];replies=[];actions=[]
@@ -48,7 +49,8 @@ class PipelineIntegrationTest(unittest.TestCase):
             for protocol in protocols.values():protocol.tick(now)
             if active is not None and now>=active[2]:
                 identity,frame,_=active;active=None
-                recovered=frames.decode(frames.encode(frame))
+                recovered=(results.decode(results.encode(frame),protocols[1].pending.frame.address) if frame.kind==Kind.REPLY
+                           else frames.decode(frames.encode(frame)))
                 if drop_ack and not dropped and identity==2 and frame.kind==Kind.ACK:dropped=True
                 elif drop_stop_ack and not dropped_stop and identity==2 and frame.kind==Kind.ACK and endpoints[2].phase=='complete':
                     dropped_stop=True
@@ -64,7 +66,7 @@ class PipelineIntegrationTest(unittest.TestCase):
                     elif event.kind=='DATA_REQUEST':
                         bits=endpoints[identity].result_bits(fresh=True)
                         replies.append((identity,endpoints[identity].phase,bits))
-                        protocol.provide_bits(event.request_id,bits,now)
+                        if bits is not None:protocol.provide_bits(event.request_id,bits,now)
             for identity,node in endpoints.items():
                 name=by_id[identity]
                 for action in node.drain_actions():
@@ -84,7 +86,7 @@ class PipelineIntegrationTest(unittest.TestCase):
                 poses[name]=[p+dt*v for p,v in zip(poses[name],result['velocity'])]
                 velocities[name]=result['velocity'][:2]
                 found[name]=found[name] or point_in_region(poses[name][:2],target)
-                endpoints[names[name]].observe_execution(decisions[name]['round_id'],result['arrived'],found[name])
+                endpoints[names[name]].observe_execution(decisions[name]['round_id'],result['arrived'],found[name],found_regions=[target_id] if found[name] else [])
             for i,name in enumerate(names):
                 for other in list(names)[:i]:closest=min(closest,math.dist(poses[name][:2],poses[other][:2]))
             if active is None:
@@ -104,7 +106,9 @@ class PipelineIntegrationTest(unittest.TestCase):
         self.assertEqual(set(executed),expected);self.assertEqual(len(executed),6)
         self.assertTrue(all(e.phase=='complete' for e in endpoints.values()))
         self.assertEqual(len(replies),4);self.assertTrue(all(phase=='docked' for _,phase,_ in replies))
-        self.assertTrue(all(len(bits)==8 for _,_,bits in replies))
+        self.assertEqual([codec.paper.decode_result(bits) for _,_,bits in replies],[[],[],[],[target_id]])
+        self.assertEqual([bits for _,_,bits in replies[:3]],['0','0','0'])
+        self.assertEqual(leader.history[-1]['found_regions']['follower_2'],[target_id])
         # Four task ACKs and two terminal STOP ACKs; START has no ACK.
         self.assertEqual(len([f for _,f in sent if f.kind==Kind.ACK]),6+int(drop_ack)+int(drop_stop_ack))
         stop_frames=[f for _,f in sent if f.kind==Kind.WRITE and f.bits.startswith('10')]

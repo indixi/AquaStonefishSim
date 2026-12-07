@@ -13,7 +13,7 @@ def frame_durations(codec, frames, timing, ack_without_preamble=False):
 
 
 def derive_protocol_config(codec, frames, timing, turnaround, settings,ack_after_accept=False,
-                           ack_without_preamble=False):
+                           ack_without_preamble=False,result_frames=None):
     """A configured timeout of 0 means "use the minimum safe value".
 
     leader WRITE finished -> follower turnaround -> ACK on the light -> margin
@@ -22,6 +22,9 @@ def derive_protocol_config(codec, frames, timing, turnaround, settings,ack_after
     """
     cfg = dict(settings)
     ack, longest = frame_durations(codec, frames, timing, ack_without_preamble=ack_without_preamble)
+    if result_frames is not None:
+        longest=Transmitter(codec,frames,timing,result_frames=result_frames).duration(
+            Frame(Kind.REPLY,1,result_frames.longest_payload()))
     margin = max(1., 2 * timing.period)
     app_timeout = float(cfg.get("app_timeout", ProtocolConfig.app_timeout))
     minimum = {"ack_timeout": turnaround + ack + margin,

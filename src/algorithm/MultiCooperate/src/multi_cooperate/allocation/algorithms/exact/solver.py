@@ -6,7 +6,7 @@ from .round_costs import RoundCosts
 from .state_graph import build_graph, gurobi_path, shortest_path
 
 
-def solve(problem, options):
+def solve(problem, options, progress=None):
     problem.validate()
     options = dict(options)
     if set(options) - {'backend', 'rounds', 'max_regions', 'max_edges', 'time_limit_s'}:
@@ -15,7 +15,7 @@ def solve(problem, options):
     if backend not in ('gurobi', 'dag'):
         raise ValueError('exact backend must be gurobi or dag')
     m = len(problem.regions)
-    max_regions, max_edges = options.get('max_regions', 10), options.get('max_edges', 200000)
+    max_regions, max_edges = options.get('max_regions', 10), options.get('max_edges', 2000000)
     if any(type(v) is not int or v < 1 for v in (max_regions, max_edges)) or m > max_regions or m > 31:
         raise ValueError('invalid limits or region count exceeds exact/round encoding limit')
     limit = options.get('time_limit_s', 120.)
@@ -31,7 +31,11 @@ def solve(problem, options):
     begun = time.monotonic()
     costs, candidates, comparison = RoundCosts(problem), [], []
     for k in counts:
+        if progress:
+            progress('building round graph K=%d/%d' % (k, m))
         source, sink, states, edges = build_graph(problem, costs, k, max_edges)
+        if progress:
+            progress('solving K=%d backend=%s states=%d edges=%d' % (k, backend, len(states), len(edges)))
         started = time.monotonic()
         if backend == 'gurobi':
             route, objective = gurobi_path(source, sink, states, edges, limit)
@@ -65,6 +69,8 @@ def solve(problem, options):
         if not math.isclose(objective, checked, rel_tol=1e-8, abs_tol=1e-7):
             raise RuntimeError('restored objective disagrees with solver')
         comparison.append(dict(K=k, objective_s=checked, solver_s=solver_s, edges=len(edges), optimal=True))
+        if progress:
+            progress('solved K=%d expected_report_s=%.3f' % (k, checked))
         candidates.append(dict(mission={'rounds': rounds}, objective_s=checked, round_timing=timing))
     best = min(candidates, key=lambda r: (r['objective_s'], len(r['mission']['rounds'])))
     return dict(best, method='exact', backend=backend, best_K=len(best['mission']['rounds']),

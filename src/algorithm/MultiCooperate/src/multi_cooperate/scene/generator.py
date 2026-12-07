@@ -2,18 +2,20 @@ import copy
 import math
 import random
 
-from multi_cooperate.regions.geometry import area, separation
+from multi_cooperate.regions.geometry import area, separation, check_polygon
 from multi_cooperate.scene.storage import check_generation, scene_id, validate_scene
 from multi_cooperate.planning.parameters import check_planning
 
 
-def generate_scene(config, robots, rendezvous, planning):
+def generate_scene(config, robots, rendezvous, planning, reserved=()):
     check_generation(config)
     bounds = config["bounds"]
     check_planning(planning)
     count, n = config["region_count"], config["vertices"]
     low, high, gap = config["min_radius"], config["max_radius"], config["gap"]
     rng = random.Random(config["seed"])
+    for polygon in reserved:
+        check_polygon(polygon)
     regions = []
     for _ in range(max(500, 100 * count)):
         radius = rng.uniform(low, high)
@@ -33,6 +35,8 @@ def generate_scene(config, robots, rendezvous, planning):
         vertices = [
             [cx + radius * math.cos(t), cy + radius * math.sin(t)] for t in angles
         ]
+        if any(separation(vertices, polygon) <= 1e-8 for polygon in reserved):
+            continue
         if any(separation(vertices, q["vertices"]) < gap for q in regions):
             continue
         regions.append(

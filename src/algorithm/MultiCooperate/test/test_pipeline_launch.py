@@ -70,6 +70,7 @@ class PipelineLaunchTests(unittest.TestCase):
         optical=self.robot.find("include[@file='$(find optical_comm)/launch/robot_comm.launch']")
         opts=arguments(optical)
         self.assertEqual(opts["vehicle_name"],"$(arg robot)")
+        self.assertEqual(opts['result_catalog'],'$(arg catalog_file)')
         self.assertEqual(opts["frame_format"],"whole_task")
 
     def test_scene_helper_and_short_ack_are_explicit_and_old_entry_stays_default(self):
@@ -128,6 +129,7 @@ class PipelineLaunchTests(unittest.TestCase):
         self.assertIn("prepare_allocation.py --dynamic",command)
         self.assertIn('config/allocation.yaml',command)
         self.assertIn('config/search_task.yaml',command)
+        self.assertIn('--experiment "$(arg experiment_file)"',command)
         self.assertEqual(self.world.find("arg[@name='allocated_mission']").get('value'),
                          '$(arg data_dir)/leader_mission.yaml')
         for flag in ("--trial-seed","--trial-id","--exposure-ev","--led-illuminance"):

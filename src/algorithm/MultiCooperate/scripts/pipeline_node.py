@@ -61,7 +61,11 @@ class PipelineNode:
         self.timer=rospy.Timer(rospy.Duration(.1),self.tick)
 
     def prepare(self,decision):
-        plan=plan_robot(self.scene,self.name,decision)
+        start_pose=None
+        if self.endpoint.docked_rendezvous_id is not None:
+            start_pose=next(d['poses'][self.name] for d in self.scene['rendezvous']
+                            if d['id']==self.endpoint.docked_rendezvous_id)
+        plan=plan_robot(self.scene,self.name,decision,start_pose=start_pose)
         (self.output/('round_%d_plan.json'%decision['round_id'])).write_text(json.dumps(plan,indent=2),encoding='utf-8')
         self.markers.publish(plan_markers(plan,self.scene['depth'],PALETTE[(self.identity-1)%len(PALETTE)]))
         rospy.logdebug('%s prepared round %d; waiting for optical START',self.name,decision['round_id'])
@@ -77,7 +81,8 @@ class PipelineNode:
                 self.execution=value;self.execution_at=time.monotonic()
                 if value.get('phase')=='error':self.fail('local executor: '+str(value.get('error')));return
                 if value.get('round_id')==self.endpoint.round_id:
-                    self.endpoint.observe_execution(value['round_id'],value.get('arrived') is True,value.get('found') is True)
+                    self.endpoint.observe_execution(value['round_id'],value.get('arrived') is True,value.get('found') is True,
+                                                    found_regions=value.get('found_regions',[]))
             except (ValueError,KeyError,TypeError) as error:self.fail('execution status: '+str(error))
 
     def on_optical(self,msg):
@@ -143,7 +148,8 @@ class PipelineNode:
                         rospy.loginfo('[任务通信成功] 第%d轮，follower_%d 已确认收到任务',self.leader.round_id,msg.peer_id-1)
                     for name,found in self.leader.results.items():
                         if name not in previous_results:
-                            rospy.loginfo('[收到搜索汇报] 第%d轮，%s：%s',report_round,name,'找到目标' if found else '未找到目标')
+                            rospy.loginfo('[收到搜索汇报] 第%d轮，%s：%s；检出区域=%s',report_round,name,
+                                          '找到目标' if found else '未找到目标',self.leader.result_regions.get(name,[]))
                 elif msg.peer_id==1:
                     if msg.kind=='DATA_RECEIVED':
                         previous=self.endpoint.round_id
@@ -163,7 +169,8 @@ class PipelineNode:
                         self.awaiting_silent=None;self.silent_deadline=None
                     elif msg.kind=='DATA_REQUEST':
                         fresh=self.execution_fresh(now) and self.docked_geometry([self.name])
-                        self.send_local(CommRequest.PROVIDE,msg.request_id,self.endpoint.result_bits(fresh))
+                        bits=self.endpoint.result_bits(fresh)
+                        if bits is not None:self.send_local(CommRequest.PROVIDE,msg.request_id,bits)
                         rospy.logdebug('%s replying round=%d ready=%s found=%s',self.name,self.endpoint.round_id,
                                       self.endpoint.phase=='docked' and fresh,self.endpoint.found if fresh and self.endpoint.phase=='docked' else False)
                 self.flush_actions()
@@ -181,10 +188,10 @@ class PipelineNode:
     def docked_geometry(self,names):
         # Neighbor odometry is only a simulation stand-in for observing docking
         # geometry. Never subscribe to another robot's found/task status.
-        if self.endpoint.task.decision is None:
+        if self.endpoint.docked_rendezvous_id is None:
             poses={r['name']:r['pose'] for r in self.scene['robots']}
         else:
-            dock_id=self.endpoint.task.decision['rendezvous_id']
+            dock_id=self.endpoint.docked_rendezvous_id
             poses=next(d['poses'] for d in self.scene['rendezvous'] if d['id']==dock_id)
         stamp=rospy.Time.now().to_sec()
         for name in names:

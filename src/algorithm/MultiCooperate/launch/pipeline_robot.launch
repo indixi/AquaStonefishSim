@@ -10,6 +10,7 @@
   <include file="$(find optical_comm)/launch/robot_comm.launch">
     <arg name="vehicle_name" value="$(arg robot)"/><arg name="node_id" value="$(arg node_id)"/><arg name="role" value="$(arg role)"/>
     <arg name="frame_format" value="whole_task"/><arg name="controlled_receiver" value="true"/>
+    <arg name="result_catalog" value="$(arg catalog_file)"/>
     <arg name="scene_auxiliary" value="$(arg scene_auxiliary)"/>
     <arg name="ack_without_preamble" value="$(arg scene_auxiliary)"/>
     <arg name="auxiliary_config" value="$(arg auxiliary_config)"/>

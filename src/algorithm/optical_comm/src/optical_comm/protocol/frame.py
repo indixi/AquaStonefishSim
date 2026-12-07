@@ -82,6 +82,47 @@ def _check(kind, address, length, max_payload_bits=MAX_PAYLOAD_BITS):
         raise FrameError("invalid payload length %d for %s" % (length, kind.name))
 
 
+class ResultCodec:
+    """Reply body only. Peer/round belong to the outstanding READ, not the wire.
+
+    0, or 1 | count | sorted unique shared-table region indexes. No CRC.
+    The layout is derived from the same catalog used by the application.
+    """
+    def __init__(self, region_count, max_results):
+        if (type(region_count) is not int or type(max_results) is not int
+                or not 1 <= max_results <= region_count <= 31):
+            raise ValueError('invalid compact result dimensions')
+        self.region_count=region_count;self.max_results=max_results
+        self.region_bits=max(1,(region_count-1).bit_length())
+        self.count_bits=max(1,max_results.bit_length())
+        self.max_bits=1+self.count_bits+max_results*self.region_bits
+
+    def expected_bits(self, prefix):
+        validate_bits(prefix)
+        if not prefix:return None
+        if prefix[0]=='0':return 1
+        if len(prefix)<1+self.count_bits:return None
+        count=int(prefix[1:1+self.count_bits],2)
+        if not 1<=count<=self.max_results:raise FrameError('invalid result count')
+        return 1+self.count_bits+count*self.region_bits
+
+    def decode(self, bits, peer):
+        if self.expected_bits(bits)!=len(bits):raise FrameError('incomplete or overlong result')
+        indexes=[int(bits[i:i+self.region_bits],2)
+                 for i in range(1+self.count_bits,len(bits),self.region_bits)]
+        if any(i>=self.region_count for i in indexes) or indexes!=sorted(set(indexes)):
+            raise FrameError('invalid result region indexes')
+        return Frame(Kind.REPLY,peer,bits)
+
+    def encode(self, frame):
+        if frame.kind!=Kind.REPLY:raise FrameError('compact format is only for REPLY')
+        return self.decode(frame.bits,frame.address).bits
+
+    def longest_payload(self):
+        return ('1'+format(self.max_results,'0%db'%self.count_bits)
+                +''.join(format(i,'0%db'%self.region_bits) for i in range(self.max_results)))
+
+
 class FrameCodec:
     header_bits = HEADER_BITS
     max_payload_bits = MAX_PAYLOAD_BITS

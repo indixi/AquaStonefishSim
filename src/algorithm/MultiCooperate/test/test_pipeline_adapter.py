@@ -1,5 +1,6 @@
 import ast
 import json
+import math
 import threading
 import unittest
 from pathlib import Path
@@ -7,9 +8,33 @@ from types import SimpleNamespace as NS
 from test_allocation import fixture
 from multi_cooperate.task_encoding.catalog import build_catalog
 from multi_cooperate.task_encoding.codec import TaskCodec
-from multi_cooperate.communication.pipeline import PipelineEndpoint,encode_start,decode_result
+from multi_cooperate.communication.pipeline import PipelineEndpoint,encode_start
 
 class PipelineAdapterTest(unittest.TestCase):
+    def test_receiver_checks_current_berth_while_next_destination_changes(self):
+        node, _, _, _ = self.adapter()
+        del node.docked_geometry
+        scene, _ = fixture()
+        poses = {r['name']: list(r['pose']) for r in scene['robots']}
+        destination = {name: [p[0]+1., p[1], p[2], p[3]] for name, p in poses.items()}
+        scene['rendezvous'].append(dict(id=2, poses=destination))
+        node.scene = scene
+        def odom(p):
+            return NS(header=NS(stamp=NS(to_sec=lambda: 10.)),
+                      pose=NS(pose=NS(position=NS(x=p[0],y=p[1],z=p[2]),orientation=NS(w=1.,x=0.,y=0.,z=0.))),
+                      twist=NS(twist=NS(linear=NS(x=0.,y=0.,z=0.),angular=NS(z=0.))))
+        node.odom = {node.name: odom(poses[node.name])}
+        env = type(node).docked_geometry.__globals__
+        env['math'] = math
+        env['rospy'].Time = NS(now=lambda: NS(to_sec=lambda: 10.))
+        node.endpoint.task.decision['rendezvous_id'] = 2
+        self.assertTrue(node.docked_geometry([node.name]))  # Still at initial station, ACK/START allowed.
+        node.endpoint.docked_rendezvous_id = 2
+        self.assertFalse(node.docked_geometry([node.name]))
+        node.odom[node.name] = odom(destination[node.name])
+        node.endpoint.task.decision['rendezvous_id'] = 1
+        self.assertTrue(node.docked_geometry([node.name]))  # Next task cannot move the current berth.
+
     def adapter(self):
         scene,mission=fixture();codec=TaskCodec(build_catalog(scene,mission),scene,'follower_1')
         row=mission['rounds'][0];decision=dict(round_id=1,rendezvous_id=1,visits=row['assignments']['follower_1'])
@@ -42,17 +67,17 @@ class PipelineAdapterTest(unittest.TestCase):
     def test_reply_masks_found_until_fresh_local_return(self):
         node,sent,_,_=self.adapter()
         node.endpoint.receive(encode_start(1));node.endpoint.drain_actions()
-        node.endpoint.observe_execution(1,True,True)
+        node.endpoint.observe_execution(1,True,True,found_regions=[node.endpoint.task.decision['visits'][0]['region_id']])
         node.execution_at=0.
         node.on_event(self.event('DATA_REQUEST','query-1'))
-        result=decode_result(sent[-1].bits);self.assertFalse(result['ready']);self.assertFalse(result['found'])
+        self.assertEqual(sent,[])
         node.execution_at=10.
         node.on_event(self.event('DATA_REQUEST','query-2'))
-        result=decode_result(sent[-1].bits);self.assertTrue(result['ready']);self.assertTrue(result['found'])
+        self.assertEqual(node.endpoint.codec.paper.decode_result(sent[-1].bits),node.endpoint.found_regions)
         self.assertEqual(sent[-1].operation,3)
         node.docked_geometry=lambda names:False
         node.on_event(self.event('DATA_REQUEST','query-3'))
-        result=decode_result(sent[-1].bits);self.assertFalse(result['ready']);self.assertFalse(result['found'])
+        self.assertEqual(len(sent),1)
     def test_stop_is_acknowledged_and_duplicate_stop_is_idempotent(self):
         node,sent,_,stops=self.adapter()
         node.on_event(self.event('DATA_RECEIVED','stop-1',node.endpoint.codec.encode_stop(1)))

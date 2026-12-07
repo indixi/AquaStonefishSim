@@ -3,5 +3,5 @@ exact:
   backend: gurobi                 # gurobi / dag (same graph, exact DAG shortest path)
   rounds: all                     # all K=1..M, or a single integer K
   max_regions: 10                 # exponential tables: fail explicitly above limit
-  max_edges: 200000               # per-K graph guard
+  max_edges: 2000000              # per-K guard; ten regions with three meetings exceeds 200000
   time_limit_s: 120.0             # Gurobi limit PER K; nonoptimal result is not dispatched

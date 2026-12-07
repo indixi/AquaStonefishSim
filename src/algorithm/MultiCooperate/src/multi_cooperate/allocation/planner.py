@@ -16,7 +16,7 @@ def validate_dispatch(scene, mission):
                 raise ValueError('whole task exceeds 255-bit optical payload')
 
 
-def allocate(scene, task, config, fixed_mission=None, problem=None):
+def allocate(scene, task, config, fixed_mission=None, problem=None, progress=None):
     validate_task(task)
     if not isinstance(config, dict) or set(config) - {'method', 'exact'}:
         raise ValueError('unknown allocation configuration')
@@ -34,7 +34,7 @@ def allocate(scene, task, config, fixed_mission=None, problem=None):
         result = solve(problem, fixed_mission)
     else:
         from .algorithms.exact.solver import solve
-        result = solve(problem, config.get('exact', {}))
+        result = solve(problem, config.get('exact', {}), progress=progress)
     validate_dispatch(scene, result['mission'])
     result['scene_id'] = scene['scene_id']
     result['assumptions'] = dict(task)

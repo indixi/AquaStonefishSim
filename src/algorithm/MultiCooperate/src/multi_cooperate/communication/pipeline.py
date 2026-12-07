@@ -11,30 +11,14 @@ def encode_start(round_id):
     return '11' + format(round_id, '05b')
 
 
-def encode_result(round_id, ready, failed, found):
-    if type(round_id) is not int or not 0 <= round_id <= 31:
-        raise ValueError('invalid result round')
-    if any(type(v) is not bool for v in (ready, failed, found)):
-        raise ValueError('result flags must be bool')
-    if found and (not ready or failed) or ready and not round_id:
-        raise ValueError('invalid result flags')
-    return format(round_id, '05b') + ''.join('1' if v else '0' for v in (ready, failed, found))
-
-
-def decode_result(bits):
-    if not isinstance(bits, str) or len(bits) != 8 or set(bits)-{'0','1'}:
-        raise ValueError('invalid result payload')
-    result=dict(round_id=int(bits[:5],2), ready=bits[5]=='1', failed=bits[6]=='1', found=bits[7]=='1')
-    encode_result(**result)
-    return result
-
-
 class PipelineEndpoint:
     """Every robot owns its task, local result and movement actions."""
     def __init__(self, codec, prepare):
         self.codec=codec
         self.task=TaskEndpoint(codec,prepare)
         self.phase='waiting_task';self.started_round=None;self.found=False;self.actions=[]
+        self.docked_rendezvous_id=None  # None = initial stations, independent of the next task destination.
+        self.found_regions=[]
 
     @property
     def report(self):return self.task.report
@@ -64,26 +48,31 @@ class PipelineEndpoint:
             return True  # Terminal notification must be confirmed; retries are idempotent.
         if self.phase in ('complete','failed'):raise ValueError('pipeline endpoint is terminal')
         changed=self.task.receive(bits)
-        if changed:self.phase='armed';self.started_round=None;self.found=False
+        if changed:self.phase='armed';self.started_round=None;self.found=False;self.found_regions=[]
         return True  # Full task must be acknowledged, including identical retries.
 
-    def observe_execution(self, round_id, arrived, found=False, failed=False):
+    def observe_execution(self, round_id, arrived, found=False, failed=False, found_regions=None):
         if round_id!=self.round_id or self.started_round!=round_id:return
         if self.phase in ('complete','failed'):return
         if any(type(v) is not bool for v in (arrived,found,failed)):raise ValueError('invalid execution flags')
-        self.found=self.found or found
+        regions=[] if found_regions is None else found_regions
+        self.codec.paper.encode_result(regions)  # validate identifiers before retaining local evidence
+        if found!=bool(regions):raise ValueError('found must match detected region list')
+        assigned={v['region_id'] for v in self.task.decision['visits']}
+        if any(r not in assigned for r in regions):raise ValueError('detected region is outside current task')
+        self.found_regions=sorted(set(self.found_regions).union(regions))
+        self.found=bool(self.found_regions)
         if failed:
             self.task.report['failed']=True;self.phase='failed'
             self.actions.append(dict(kind='stop',failed=True));return
         self.phase='docked' if arrived else 'exploring'
         if arrived:
-            # Search results are represented by the compact query reply, not
-            # fabricated region lists in the older PaperCodec result envelope.
-            self.task.update_execution(round_id,True)
+            self.docked_rendezvous_id=self.task.decision['rendezvous_id']
+            self.task.update_execution(round_id,True,self.found_regions)
 
     def result_bits(self,fresh=True):
-        ready=self.phase=='docked' and fresh
-        return encode_result(self.round_id,ready,self.phase=='failed',self.found if ready else False)
+        if self.phase!='docked' or not fresh:return None
+        return self.codec.paper.encode_result(self.found_regions)
 
     def drain_actions(self):
         actions=self.actions;self.actions=[];return actions
@@ -99,6 +88,7 @@ class LeaderPipeline:
         self.requests=[];self.pending=None;self.session=None;self.sequence=0;self.peer_index=0
         self.next_poll=0.;self.round_started=None;self.round_timeout=round_timeout
         self.auxiliary_start=auxiliary_start
+        self.result_regions={}
 
     @property
     def round_id(self):return self.rounds[self.round_index]['id']
@@ -122,7 +112,7 @@ class LeaderPipeline:
         row=self.rounds[self.round_index]
         decisions={n:dict(round_id=row['id'],rendezvous_id=row['rendezvous_id'],visits=v)
                    for n,v in row['assignments'].items()}
-        self.round_started=now;self.results={};self.phase='distributing'
+        self.round_started=now;self.results={};self.result_regions={};self.phase='distributing'
         self.session=WholeTaskSession(self.codec,decisions,'leader',self.local)
         self.session.start();self._collect_allocation()
 
@@ -134,6 +124,7 @@ class LeaderPipeline:
         if self.phase=='waiting_ready' and can_communicate:self._begin(now)
         elif self.phase=='exploring' and self.local.phase=='docked' and local_fresh and can_communicate:
             self.results={'leader':self.local.found};self.peer_index=0
+            self.result_regions={'leader':list(self.local.found_regions)}
             self.phase='reporting';self._emit('READ',self.peers[0][0])
         elif self.phase=='waiting_report' and can_communicate and now>=self.next_poll:
             self.phase='reporting';self._emit('READ',self.peers[self.peer_index][0])
@@ -156,19 +147,19 @@ class LeaderPipeline:
                 if self.phase=='starting':self.local.receive(encode_start(self.round_id));self.phase='exploring'
                 else:self.local.receive(self.codec.encode_stop(self.round_id));self.phase='complete'
         elif self.phase=='reporting' and kind=='READ_COMPLETED':
-            try:result=decode_result(bits)
+            try:
+                regions=self.codec.paper.decode_result(bits)
+                name=self.peers[self.peer_index][1]
+                assigned={v['region_id'] for v in self.rounds[self.round_index]['assignments'][name]}
+                if any(r not in assigned for r in regions):raise ValueError('reported region is outside assigned task')
             except ValueError as error:self.fail(str(error));return
             self.pending=None
-            if result['round_id']!=self.round_id or not result['ready']:
-                if result['round_id']==self.round_id and result['failed']:self.fail('follower execution failed');return
-                self.phase='waiting_report';self.next_poll=now+2.;return
-            if result['failed']:self.fail('follower execution failed');return
-            self.results[self.peers[self.peer_index][1]]=result['found'];self.peer_index+=1
+            self.results[name]=bool(regions);self.result_regions[name]=regions;self.peer_index+=1
             if self.peer_index<len(self.peers):
                 self.phase='waiting_report';self.next_poll=now
             else:
                 self.found=any(self.results.values())
-                self.history.append(dict(round_id=self.round_id,results=deepcopy(self.results)))
+                self.history.append(dict(round_id=self.round_id,results=deepcopy(self.results),found_regions=deepcopy(self.result_regions)))
                 if self.found or self.round_index+1==len(self.rounds):
                     self.phase='finishing';self.peer_index=0
                     self._emit('WRITE',self.peers[0][0],self.codec.encode_stop(self.round_id))

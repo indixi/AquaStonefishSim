@@ -1,0 +1,9 @@
+# Only the full pipeline reads this profile; legacy optical/mission tests keep theirs.
+randomize_on_launch: true       # new scene/probabilities/target on each full launch
+region_count: 10
+scene_seed: 42                  # used when randomize_on_launch is false
+target_seed: 100                # target is always sampled according to region probabilities
+rendezvous:
+  count: 3                     # includes configured initial meeting; optimizer selects among them
+  grid_spacing: 2.0             # meters; scene generates a spatially spread feasible subset
+  clearance: 0.45              # keep whole formation/sight lines outside regions and map edges

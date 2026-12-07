@@ -44,32 +44,40 @@ class Timing:
             raise ValueError("invalid sampling window")
 
 class Transmitter:
-    def __init__(self,codec,frames,timing,ack_without_preamble=False):
+    def __init__(self,codec,frames,timing,ack_without_preamble=False,result_frames=None):
         if ack_without_preamble and not isinstance(codec,Hue1BitCodec):
             raise ValueError("ack_without_preamble requires hue_1bit")
         self.codec,self.frames,self.timing=codec,frames,timing
         self.ack_without_preamble=ack_without_preamble
+        if result_frames is not None and not isinstance(codec,Hue1BitCodec):
+            raise ValueError('compact results require hue_1bit')
+        self.result_frames=result_frames
         self.busy=False;self._frame=None;self._last_time=None
         self.frame_number=0
 
     def _preamble(self,frame):
+        if self.result_frames is not None and frame.kind==Kind.REPLY:return ()
         if self.ack_without_preamble and frame.kind==Kind.ACK:return ()
         return (self.codec.sync_symbol,OFF)*self.timing.preamble_pairs
 
+    def _bits(self,frame):
+        frames=self.result_frames if self.result_frames is not None and frame.kind==Kind.REPLY else self.frames
+        return frames.encode(frame)
+
     def duration(self,frame):
-        count=len(self.codec.encode(self.frames.encode(frame)))
+        count=len(self.codec.encode(self._bits(frame)))
         return (2*self.timing.guard_symbols+len(self._preamble(frame))+count)*self.timing.period
 
     def start(self,frame,now):
         if self.busy:raise ValueError("transmitter is busy")
-        data=self.codec.encode(self.frames.encode(frame))
+        data=self.codec.encode(self._bits(frame))
         self._states=(OFF,)*self.timing.guard_symbols+self._preamble(frame)+data+(OFF,)*self.timing.guard_symbols
         self._frame=frame;self._start=now;self._last_time=None;self.busy=True
         self._trace_index=None
         self.frame_number+=1
         _trace(self, 'tx_plan', mono=now, frame_kind=frame.kind.name, address=frame.address,
                frame_number=self.frame_number,
-               bits=self.frames.encode(frame), payload=frame.bits, symbols=list(self._states),
+               bits=self._bits(frame), payload=frame.bits, symbols=list(self._states),
                period=self.timing.period, duration=self.duration(frame))
 
     def step(self,now):
@@ -102,6 +110,7 @@ class Receiver:
         self.errors=0;self.last_error="";self.last_error_detail={}
         self.sync_candidates_seen=0;self.sync_rejections=0;self.frames_received=0
         self._ack_peer=None
+        self._result_peer=None;self._result_frames=None;self._result_delivered=False
         self._ack_first_blue=None
         self.ack_off_edges=0;self.ack_header_edges=0;self.ack_edge_rejections=0
         self.ack_last_method='';self.ack_last_rejection=''
@@ -132,6 +141,7 @@ class Receiver:
 
     @property
     def phase(self):
+        if self._result_peer is not None:return 'RECEIVING_RESULT' if self.body_start is not None else 'WAIT_RESULT_EDGE'
         if self._ack_peer is not None:return 'RECEIVING_ACK' if self.body_start is not None else 'WAIT_ACK_EDGE'
         return 'RECEIVING_FRAME' if self.body_start is not None else 'SEARCHING_SYNC'
 
@@ -139,6 +149,27 @@ class Receiver:
         self.history=deque();self.candidates=[]
         self.body_start=None;self.index=0;self.bits="";self.expected=None
         self._last_symbol=None;self._last_time=None
+
+    def set_result_context(self,peer_id,frames):
+        if peer_id is not None and (not isinstance(self.codec,Hue1BitCodec) or
+                type(peer_id) is not int or not 1<=peer_id<=MAX_ADDRESS or frames is None):
+            raise ValueError('invalid compact result context')
+        if peer_id!=self._result_peer or frames is not self._result_frames:
+            self._result_peer=peer_id;self._result_frames=frames
+            self._result_delivered=False;self.reset()
+
+    def _result_edge(self,now,symbol,confidence):
+        # A reply starts at the first data color after a full OFF guard.
+        # No header is reconstructed and no new synchronization preamble is sent.
+        if confidence<self.timing.confidence:return
+        if symbol in self.codec.data_symbols and self._last_symbol==OFF and self._last_time is not None:
+            period=self.timing.period;anchor=(now+self._last_time)*.5
+            start=anchor-(self.timing.guard_symbols-self.timing.edge_margin)*period
+            end=anchor-self.timing.edge_margin*period
+            if now-self._last_time<=2*self.timing.edge_margin*period and self._vote(start,end,(OFF,))==OFF:
+                self.body_start=anchor
+                _trace(self,'rx_anchor',mono=now,body_start=anchor,method='result_off_transition',peer=self._result_peer)
+        self._last_symbol=symbol;self._last_time=now
 
     def _vote(self,start,end,allowed):
         samples=[(symbol,confidence) for t,symbol,confidence in self.history if start<=t<=end]
@@ -217,11 +248,18 @@ class Receiver:
         # Project semantics: UNKNOWN means OFF, even when the classifier has
         # zero color confidence. This is an OFF decision, not a color vote.
         if symbol==UNKNOWN:symbol,confidence=OFF,1.0
+        if self._result_peer is not None and self._result_delivered:return None
         if self.history and now<self.history[-1][0]:
             self._error("observation time moved backwards")
         self.history.append((now,symbol,confidence))
         period=self.timing.period
         preamble=2*self.timing.preamble_pairs
+        if self.body_start is None and self._result_peer is not None:
+            self._result_edge(now,symbol,confidence)
+            if self.body_start is None:
+                cutoff=now-(self.timing.guard_symbols+2)*period
+                while self.history and self.history[0][0]<cutoff:self.history.popleft()
+                return None
         if self.body_start is None and self._ack_peer is not None:
             # The ACK header starts 11 (GREEN, GREEN). Ordinary BLUE sync
             # search is deliberately disabled throughout this protocol wait.
@@ -281,11 +319,13 @@ class Receiver:
                         raise FrameError("expected ACK in preamble-free context")
                     if len(self.bits)>=4 and int(self.bits[2:4],2)!=self._ack_peer:
                         raise FrameError("unexpected ACK address")
-                self.expected=self.frames.expected_bits(self.bits)
+                frames=self._result_frames if self._result_peer is not None else self.frames
+                self.expected=frames.expected_bits(self.bits)
                 if self.expected is not None and len(self.bits)>=self.expected:
                     if any(c!="0" for c in self.bits[self.expected:]):
                         raise FrameError("nonzero symbol padding")
-                    frame=self.frames.decode(self.bits[:self.expected])
+                    frame=(frames.decode(self.bits[:self.expected],self._result_peer) if self._result_peer is not None
+                           else frames.decode(self.bits[:self.expected]))
                     if self._ack_peer is not None:
                         if frame.kind!=Kind.ACK:
                             raise FrameError("expected ACK in preamble-free context")
@@ -293,7 +333,9 @@ class Receiver:
                             raise FrameError("unexpected ACK address")
                     self.frames_received+=1
                     _trace(self, 'rx_frame', mono=now, frame_kind=frame.kind.name,
-                           address=frame.address, bits=self.bits[:self.expected], payload=frame.bits, crc_ok=True)
+                           address=frame.address, bits=self.bits[:self.expected], payload=frame.bits,
+                           crc_ok=None if self._result_peer is not None else True)
+                    if self._result_peer is not None:self._result_delivered=True
                     self.reset();return frame
             except ValueError as error:
                 self._error(str(error));return None

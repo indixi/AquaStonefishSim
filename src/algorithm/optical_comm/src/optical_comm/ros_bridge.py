@@ -5,7 +5,7 @@ import threading
 import uuid
 from dataclasses import asdict
 from .codecs import make_codec
-from .protocol.frame import FrameCodec
+from .protocol.frame import FrameCodec,ResultCodec
 from .protocol.state_machine import Protocol
 from .runtime_config import derive_protocol_config,frame_durations
 from .physical.link import Timing,Transmitter,Receiver
@@ -55,9 +55,17 @@ class OpticalCommNode:
         if self.frame_format not in ("legacy","whole_task"):raise ValueError("unknown frame_format")
         self.ack_after_accept=self.frame_format=="whole_task"
         self.frames=FrameCodec(8,8) if self.ack_after_accept else FrameCodec()
-        self.tx=Transmitter(self.codec,self.frames,self.timing,ack_without_preamble=self.ack_without_preamble)
+        self.result_frames=None
+        result_catalog=rospy.get_param('~result_catalog','')
+        if result_catalog:
+            from pathlib import Path
+            catalog=json.loads(Path(result_catalog).read_text(encoding='utf-8'))
+            self.result_frames=ResultCodec(len(catalog['regions']),catalog['max_results'])
+        self.tx=Transmitter(self.codec,self.frames,self.timing,ack_without_preamble=self.ack_without_preamble,
+                            result_frames=self.result_frames)
         self.rx=Receiver(self.codec,self.frames,self.timing)
-        protocol_cfg=derive_protocol_config(self.codec,self.frames,self.timing,self.turnaround,cfg,self.ack_after_accept,self.ack_without_preamble)
+        protocol_cfg=derive_protocol_config(self.codec,self.frames,self.timing,self.turnaround,cfg,self.ack_after_accept,
+                                            self.ack_without_preamble,self.result_frames)
         _,longest=frame_durations(self.codec,self.frames,self.timing)
         # Upper bound for one WRITE or READ including every retry; demo clients wait this long.
         self.operation_wait_bound=(protocol_cfg.max_retries+1)*(max(protocol_cfg.ack_timeout,protocol_cfg.read_timeout)+longest+self.turnaround)+protocol_cfg.ack_timeout
@@ -181,10 +189,16 @@ class OpticalCommNode:
         self._trace('camera',**data)
 
     def _sync_ack_context(self):
-        if not getattr(self,'ack_without_preamble',False):return
+        if not getattr(self,'ack_without_preamble',False) and getattr(self,'result_frames',None) is None:return
         pending=self.protocol.pending
-        peer=pending.frame.address if pending and pending.frame.kind.name=='WRITE' and pending.deadline is not None else None
-        self.rx.set_ack_context(peer)
+        waiting=pending is not None and pending.deadline is not None
+        if getattr(self,'ack_without_preamble',False):
+            peer=pending.frame.address if waiting and pending.frame.kind.name=='WRITE' else None
+            self.rx.set_ack_context(peer)
+        result_frames=getattr(self,'result_frames',None)
+        if result_frames is not None:
+            peer=pending.frame.address if waiting and pending.frame.kind.name=='READ' else None
+            self.rx.set_result_context(peer,result_frames)
 
     def _flush(self):
         for event in self.protocol.drain_events():
@@ -212,6 +226,7 @@ class OpticalCommNode:
                 elif operation=="SEND":
                     self.protocol.submit_unconfirmed(message.peer_id,message.bits,request_id,now)
                 elif operation=="PROVIDE":
+                    if self.result_frames is not None:self.result_frames.decode(message.bits,self.node_id)
                     self.protocol.provide_bits(request_id,message.bits,now)
                 else:
                     self.protocol.submit(operation,message.peer_id,message.bits,request_id,now)
@@ -351,6 +366,7 @@ class OpticalCommNode:
                        "scene_auxiliary":self.scene_auxiliary,"ack_without_preamble":self.ack_without_preamble,
                        "controlled_receiver":self.controlled_receiver,"receiver_enabled":self.receiver_enabled,
                        "frame_format":self.frame_format,"ack_after_accept":self.ack_after_accept,
+                       "compact_results":self.result_frames is not None,
                        "state":self.protocol.state,"peer_id":self.protocol.peer_id,
                        "tx_busy":self.tx.busy,"vision_ready":self.vision.ready,
                        "appearance_supported":self.led.capabilities,"rx_errors":self.rx.errors,

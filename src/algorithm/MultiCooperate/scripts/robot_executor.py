@@ -8,7 +8,7 @@ import yaml
 import rospy
 from geometry_msgs.msg import TwistStamped,PoseStamped
 from nav_msgs.msg import Odometry,Path as RosPath
-from std_msgs.msg import String,Bool
+from std_msgs.msg import String,Int32
 from std_srvs.srv import SetBool,SetBoolResponse
 from visualization_msgs.msg import MarkerArray,Marker
 from multi_cooperate.interfaces import load_scene
@@ -30,6 +30,7 @@ class ExecutorNode:
         self.lock=threading.RLock();self.odom={};self.pending=None;self.executor=None
         self.standby=StandbyHold(self.scene,self.name,self.config) if rospy.get_param("~hold_before_task",False) else None
         self.current_round=None;self.arrived=False;self.found=False;self.stopped=False;self.terminal_hold=False;self.error=None
+        self.found_regions=set();self.search_regions=set()
         self.communication_paused=False;self.command_generation=0
         self.last_time=None;self.last_status=0.0;self.track=RosPath();self.track.header.frame_id="world_ned"
         self.velocity=rospy.Publisher("control/reference_velocity",TwistStamped,queue_size=1)
@@ -37,7 +38,7 @@ class ExecutorNode:
         self.markers=rospy.Publisher("planning/markers",MarkerArray,queue_size=1,latch=True)
         self.actual=rospy.Publisher("planning/actual",RosPath,queue_size=1,latch=True)
         self.subs=[rospy.Subscriber("/"+name+"/odometry",Odometry,self.observe,callback_args=name,queue_size=1) for name in self.names]
-        self.subs.append(rospy.Subscriber("mission/found",Bool,self.detect))
+        self.subs.append(rospy.Subscriber("mission/found_region",Int32,self.detect))
         self.subscribe_commands()
         self.restart_service=rospy.Service('~communication_hold',SetBool,self.communication_hold)
         self.timer=rospy.Timer(rospy.Duration(0.05),self.tick);rospy.on_shutdown(self.shutdown)
@@ -76,7 +77,9 @@ class ExecutorNode:
             d=json.loads(msg.data)
             if d.get("round_id")!=self.current_round:self.pending=d
     def detect(self,msg):
-        with self.lock:self.found=self.found or msg.data
+        with self.lock:
+            if self.current_round is not None and not self.stopped and not self.arrived and msg.data in self.search_regions:
+                self.found_regions.add(msg.data);self.found=True
     def stop(self,msg,generation=None):
         with self.lock:
             if getattr(self,'communication_paused',False) or (generation is not None and generation!=self.command_generation):return
@@ -109,6 +112,8 @@ class ExecutorNode:
                 if self.pending is not None and not self.stopped:
                     decision=self.pending;self.pending=None;self.current_round=decision["round_id"]
                     self.executor=RouteExecutor(self.scene,self.name,decision,pose,self.config)
+                    self.search_regions={v['region_id'] for v in decision['visits']}
+                    self.found_regions=set();self.found=False
                     self.error=None;self.arrived=False
                     self.motion_logged=False;self.return_logged=False
                     clear=Marker();clear.action=Marker.DELETEALL
@@ -140,7 +145,8 @@ class ExecutorNode:
                     self.return_logged=True
                 if t-self.last_status>.2:
                     payload=dict(round_id=self.current_round,phase=result["phase"],arrived=result["arrived"])
-                    if result["arrived"]:payload["found"]=self.found
+                    if result["arrived"]:
+                        payload["found"]=self.found;payload['found_regions']=sorted(self.found_regions)
                     self.status.publish(String(data=json.dumps(payload)))
                     self.track.header.stamp=now;self.actual.publish(self.track);self.last_status=t
             except (ValueError,KeyError,TypeError) as e:

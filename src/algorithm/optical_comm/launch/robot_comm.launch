@@ -11,6 +11,7 @@
   <arg name="scene_auxiliary" default="false"/>
   <arg name="ack_without_preamble" default="false"/>
   <arg name="auxiliary_config" default=""/>
+  <arg name="result_catalog" default=""/>
   <node pkg="optical_comm" type="optical_comm_node.py" ns="$(arg vehicle_name)"
         name="optical_comm" output="screen">
     <rosparam command="load" file="$(find optical_comm)/config/robots.yaml"/>
@@ -23,6 +24,7 @@
     <param if="$(eval arg('codec') != '')" name="codec" value="$(arg codec)"/>
     <param name="vehicle_name" value="$(arg vehicle_name)"/>
     <param name="frame_format" value="$(arg frame_format)"/>
+    <param name="result_catalog" value="$(arg result_catalog)"/>
     <param name="controlled_receiver" type="bool" value="$(arg controlled_receiver)"/>
     <param name="scene_auxiliary" type="bool" value="$(arg scene_auxiliary)"/>
     <param name="ack_without_preamble" type="bool" value="$(arg ack_without_preamble)"/>

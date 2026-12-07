@@ -46,7 +46,7 @@ class ScenarioPipelineTest(unittest.TestCase):
             for i,node in nodes.items():
                 for action in node.drain_actions():
                     if action['kind']=='execute':executed[i]=now
-                if i in executed and now-executed[i]>2:node.observe_execution(node.round_id,True,i==2)
+                if i in executed and now-executed[i]>2:node.observe_execution(node.round_id,True,i==2,found_regions=[node.task.decision['visits'][0]['region_id']] if i==2 else [])
                 lamps[i].accept(helpers[i].command(now),now)
             if query is not None and helpers[2].suppressed and helpers[3].suppressed:break
         self.assertEqual(set(executed),{1,2,3})
