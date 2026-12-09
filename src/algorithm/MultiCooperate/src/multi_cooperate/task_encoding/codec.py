@@ -1,9 +1,12 @@
 """Application envelope around the PDF field-by-field task/result encoding.
 
-Task: kind 00 + round(5) + PDF plan (one round K=1 in this phase).
+Legacy task: kind 00 + round(5) + PDF plan (K=1).
+Pipeline full plan (downlink): kind 01 + PDF plan (all K rounds).
+Pipeline activate (downlink): kind 00 + round(5), exactly 7 bits.
 Report: kind 01 + round(5) + five status flags + PDF detected-region list.
 Stop: kind 10 + round(5) + failed(1).
-Whole messages are fragmented; the 15-bit limit is NOT a task truncation.
+Pipeline uses whole WRITE frames, limited to 255 payload bits. The legacy
+fragmented communication entry remains available separately.
 """
 from copy import deepcopy
 from .catalog import validate_catalog
@@ -28,6 +31,35 @@ class TaskCodec:
             raise ValueError("invalid business bits")
         if int(bits[:2],2)!=kind or int(bits[2:7],2)==0:raise ValueError("wrong message kind or round")
         return int(bits[2:7],2),bits[7:]
+    def encode_plan(self,decisions):
+        if not isinstance(decisions,list) or not decisions:
+            raise ValueError('nonempty complete plan required')
+        rounds=[]
+        for index,decision in enumerate(decisions,1):
+            if (not isinstance(decision,dict) or set(decision)!={'round_id','rendezvous_id','visits'}
+                    or type(decision['round_id']) is not int or decision['round_id']!=index):
+                raise ValueError('complete plan requires consecutive rounds 1..K')
+            rounds.append({k:deepcopy(decision[k]) for k in ('rendezvous_id','visits')})
+        bits='01'+self.paper.encode_plan(dict(robot_id=self.catalog['addresses'][self.robot_name],
+                                             target_class=1,rounds=rounds))
+        if len(bits)>255:raise ValueError('complete plan exceeds 255-bit optical payload')
+        return bits
+    def decode_plan(self,bits):
+        if not isinstance(bits,str) or not bits.startswith('01'):
+            raise ValueError('expected complete plan downlink')
+        plan=self.paper.decode_plan(bits[2:])
+        if plan['robot_id']!=self.catalog['addresses'][self.robot_name]:
+            raise ValueError('plan belongs to another robot')
+        decisions=[dict(round_id=i,**row) for i,row in enumerate(plan['rounds'],1)]
+        self.encode_plan(decisions)
+        return decisions
+    def encode_activate(self,round_id):
+        return self._prefix(0,round_id)
+    def decode_activate(self,bits):
+        if (not isinstance(bits,str) or len(bits)!=7 or set(bits)-{'0','1'}
+                or not bits.startswith('00') or int(bits[2:],2)==0):
+            raise ValueError('invalid cached round activation')
+        return int(bits[2:],2)
     def encode_task(self,decision):
         if not isinstance(decision,dict) or set(decision)!={"round_id","visits","rendezvous_id"}:
             raise ValueError("invalid decision fields")

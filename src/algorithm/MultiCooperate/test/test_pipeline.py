@@ -110,8 +110,7 @@ class PipelineTest(unittest.TestCase):
         leader,nodes,_=self.setup_pipeline();leader.tick(0,True)
         r=leader.drain_requests()[0];node=nodes[r['peer_id']]
         node.receive(r['bits']);node.receive(encode_start(1));node.observe_execution(1,True,False)
-        decision=dict(node.task.decision,round_id=2)
-        node.receive(node.codec.encode_task(decision));node.receive(encode_start(2))
+        node.receive(node.codec.encode_activate(2));node.receive(encode_start(2))
         node.observe_execution(1,True,True,found_regions=[node.task.decision['visits'][0]['region_id']])
         self.assertIsNone(node.result_bits());self.assertFalse(node.found)
 

@@ -23,6 +23,7 @@ class WiringTests(unittest.TestCase):
         node.lock=threading.RLock();node.arrived=arrived_before_stop;node.stopped=False;node.terminal_hold=False
         node.motion_logged=False;node.return_logged=False;node.found=False;node.logs=logs
         node.stop(NS(data=stop_reason));node.current_round=1;node.pending=None;node.error=None
+        node.rendezvous_id=1;node.search_regions={1};node.found_regions=set()
         node.name="a";node.names=["a"];node.odom={"a":NS(header=NS(stamp=stamp))}
         node.last_time=1.05;node.last_status=1.1
         commands=[];calls=[]

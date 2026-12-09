@@ -19,6 +19,7 @@ class PipelineEndpoint:
         self.phase='waiting_task';self.started_round=None;self.found=False;self.actions=[]
         self.docked_rendezvous_id=None  # None = initial stations, independent of the next task destination.
         self.found_regions=[]
+        self.plan=None
 
     @property
     def report(self):return self.task.report
@@ -30,6 +31,27 @@ class PipelineEndpoint:
 
     def receive(self, bits):
         if not isinstance(bits,str) or set(bits)-{'0','1'}:raise ValueError('invalid pipeline payload')
+        if bits.startswith('01'):
+            plan=self.codec.decode_plan(bits)
+            if self.plan is not None:
+                if plan!=self.plan:raise ValueError('conflicting complete plan')
+                if self.phase=='failed' or self.task.report['failed']:raise ValueError('previous plan failed')
+                return True  # Lost initial ACK: retain current phase and cached plan.
+            if self.round_id or self.phase!='waiting_task':raise ValueError('plan received after mission began')
+            self.plan=deepcopy(plan)
+            self._accept_decision(plan[0])
+            return True
+        if bits.startswith('00') and len(bits)==7:
+            round_id=self.codec.decode_activate(bits)
+            if self.plan is None or not 1<=round_id<=len(self.plan):
+                raise ValueError('round absent from cached plan')
+            if self.phase in ('complete','failed') or self.task.report['failed']:
+                raise ValueError('cannot activate terminal endpoint')
+            if round_id==self.round_id:return True  # Identical retry never rearms START.
+            if round_id!=self.round_id+1 or self.phase!='docked':
+                raise ValueError('next round requires completed previous round')
+            self._accept_decision(self.plan[round_id-1])
+            return True
         if bits.startswith('11'):
             if len(bits)!=7 or int(bits[2:],2)!=self.round_id or not self.round_id:
                 raise ValueError('START for wrong round')
@@ -47,9 +69,13 @@ class PipelineEndpoint:
             self.phase='failed' if failed else 'complete'
             return True  # Terminal notification must be confirmed; retries are idempotent.
         if self.phase in ('complete','failed'):raise ValueError('pipeline endpoint is terminal')
-        changed=self.task.receive(bits)
+        if self.plan is not None:raise ValueError('cached plan cannot be replaced by a single-round task')
+        self._accept_decision(self.codec.decode_task(bits))
+        return True  # Legacy single-round entry remains available.
+
+    def _accept_decision(self,decision):
+        changed=self.task.receive(self.codec.encode_task(decision))
         if changed:self.phase='armed';self.started_round=None;self.found=False;self.found_regions=[]
-        return True  # Full task must be acknowledged, including identical retries.
 
     def observe_execution(self, round_id, arrived, found=False, failed=False, found_regions=None):
         if round_id!=self.round_id or self.started_round!=round_id:return
@@ -83,6 +109,9 @@ class LeaderPipeline:
         validate_mission(scene,mission)
         if codec.robot_name!='leader':raise ValueError('only leader coordinates pipeline')
         self.codec=codec;self.local=local;self.rounds=deepcopy(mission['rounds']);self.round_index=0
+        self.plans={name:[dict(round_id=row['id'],rendezvous_id=row['rendezvous_id'],visits=row['assignments'][name])
+                          for row in self.rounds] for name in codec.catalog['addresses']}
+        for name,plan in self.plans.items():codec.for_robot(name).encode_plan(plan)
         self.peers=sorted((i,n) for n,i in codec.catalog['addresses'].items() if i!=1)
         self.phase='waiting_ready';self.error='';self.found=False;self.history=[];self.results={}
         self.requests=[];self.pending=None;self.session=None;self.sequence=0;self.peer_index=0
@@ -112,8 +141,11 @@ class LeaderPipeline:
         row=self.rounds[self.round_index]
         decisions={n:dict(round_id=row['id'],rendezvous_id=row['rendezvous_id'],visits=v)
                    for n,v in row['assignments'].items()}
-        self.round_started=now;self.results={};self.result_regions={};self.phase='distributing'
-        self.session=WholeTaskSession(self.codec,decisions,'leader',self.local)
+        self.round_started=now;self.results={};self.result_regions={}
+        first=self.round_index==0
+        self.phase='distributing' if first else 'continuing'
+        self.session=WholeTaskSession(self.codec,self.plans if first else decisions,'leader',self.local,
+                                      payload_kind='plan' if first else 'activate')
         self.session.start();self._collect_allocation()
 
     def tick(self,now,can_communicate,local_fresh=True):
@@ -131,7 +163,7 @@ class LeaderPipeline:
 
     def on_event(self,kind,request_id,peer_id,bits='',detail='',now=0.):
         if not self.pending or request_id!=self.pending['request_id'] or peer_id!=self.pending['peer_id']:return
-        if self.phase=='distributing':
+        if self.phase in ('distributing','continuing'):
             self.session.on_event(kind,request_id,peer_id,bits,detail);self._collect_allocation();return
         if kind in ('FAILED','REJECTED'):self.fail(detail or kind);return
         if self.auxiliary_start and self.phase=='starting' and kind=='START_OBSERVED':
@@ -159,7 +191,9 @@ class LeaderPipeline:
                 self.phase='waiting_report';self.next_poll=now
             else:
                 self.found=any(self.results.values())
-                self.history.append(dict(round_id=self.round_id,results=deepcopy(self.results),found_regions=deepcopy(self.result_regions)))
+                self.history.append(dict(round_id=self.round_id,rendezvous_id=self.rounds[self.round_index]['rendezvous_id'],
+                                         assignments=deepcopy(self.rounds[self.round_index]['assignments']),
+                                         results=deepcopy(self.results),found_regions=deepcopy(self.result_regions)))
                 if self.found or self.round_index+1==len(self.rounds):
                     self.phase='finishing';self.peer_index=0
                     self._emit('WRITE',self.peers[0][0],self.codec.encode_stop(self.round_id))

@@ -8,6 +8,10 @@ from .scene_adapter import build_problem, validate_task
 def validate_dispatch(scene, mission):
     validate_mission(scene, mission)
     catalog = build_catalog(scene, mission)
+    for name in catalog['addresses']:
+        plan=[dict(round_id=row['id'],rendezvous_id=row['rendezvous_id'],visits=row['assignments'][name])
+              for row in mission['rounds']]
+        TaskCodec(catalog,scene,name).encode_plan(plan)
     for row in mission['rounds']:
         for name, visits in row['assignments'].items():
             bits = TaskCodec(catalog, scene, name).encode_task(dict(

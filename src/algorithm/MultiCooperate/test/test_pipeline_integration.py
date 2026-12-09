@@ -17,7 +17,7 @@ from optical_comm.protocol.state_machine import Protocol,ProtocolConfig
 from optical_comm.physical.link import Transmitter,Timing
 
 class PipelineIntegrationTest(unittest.TestCase):
-    def run_pipeline(self,drop_ack=False,drop_stop_ack=False):
+    def run_pipeline(self,drop_ack=False,drop_stop_ack=False,drop_activate_ack=False):
         scene,mission=fixture();codec=TaskCodec(build_catalog(scene,mission),scene)
         names=codec.catalog['addresses'];by_id={i:n for n,i in names.items()}
         poses={n:r['pose'][:] for n in names for r in scene['robots'] if r['name']==n}
@@ -35,7 +35,7 @@ class PipelineIntegrationTest(unittest.TestCase):
         tx=Transmitter(make_codec('hue_1bit'),frames,Timing(),result_frames=results)
         target_id=mission['rounds'][1]['assignments']['follower_2'][0]['region_id']
         target=next(r['vertices'] for r in scene['regions'] if r['id']==target_id)
-        docks=scene['rendezvous'][0]['poses'];active=None;dropped=False;dropped_stop=False;sent=[];replies=[];actions=[]
+        docks=scene['rendezvous'][0]['poses'];active=None;dropped=False;dropped_stop=False;dropped_activate=False;sent=[];replies=[];actions=[]
         dt=.05;closest=math.inf
         for step in range(24000):
             now=step*dt
@@ -52,6 +52,8 @@ class PipelineIntegrationTest(unittest.TestCase):
                 recovered=(results.decode(results.encode(frame),protocols[1].pending.frame.address) if frame.kind==Kind.REPLY
                            else frames.decode(frames.encode(frame)))
                 if drop_ack and not dropped and identity==2 and frame.kind==Kind.ACK:dropped=True
+                elif drop_activate_ack and not dropped_activate and identity==2 and frame.kind==Kind.ACK and endpoints[2].round_id==2 and endpoints[2].phase=='armed':
+                    dropped_activate=True
                 elif drop_stop_ack and not dropped_stop and identity==2 and frame.kind==Kind.ACK and endpoints[2].phase=='complete':
                     dropped_stop=True
                 else:
@@ -109,18 +111,25 @@ class PipelineIntegrationTest(unittest.TestCase):
         self.assertEqual([codec.paper.decode_result(bits) for _,_,bits in replies],[[],[],[],[target_id]])
         self.assertEqual([bits for _,_,bits in replies[:3]],['0','0','0'])
         self.assertEqual(leader.history[-1]['found_regions']['follower_2'],[target_id])
-        # Four task ACKs and two terminal STOP ACKs; START has no ACK.
-        self.assertEqual(len([f for _,f in sent if f.kind==Kind.ACK]),6+int(drop_ack)+int(drop_stop_ack))
+        # Two full-plan ACKs, two cached-round activation ACKs and two STOP ACKs; START has no ACK.
+        self.assertEqual(len([f for _,f in sent if f.kind==Kind.ACK]),6+int(drop_ack)+int(drop_stop_ack)+int(drop_activate_ack))
+        plan_frames=[f for _,f in sent if f.kind==Kind.WRITE and f.bits.startswith('01')]
+        activate_frames=[f for _,f in sent if f.kind==Kind.WRITE and f.bits.startswith('00')]
+        self.assertEqual(len(plan_frames),2+int(drop_ack))
+        self.assertEqual(len(activate_frames),2+int(drop_activate_ack))
+        self.assertTrue(all(len(f.bits)==7 for f in activate_frames))
         stop_frames=[f for _,f in sent if f.kind==Kind.WRITE and f.bits.startswith('10')]
         self.assertEqual(len(stop_frames),2+int(drop_stop_ack))
         self.assertEqual(sorted(n for n,kind in actions if kind=='stop'),sorted(names))
         self.assertEqual(dropped,drop_ack)
         self.assertEqual(dropped_stop,drop_stop_ack)
+        self.assertEqual(dropped_activate,drop_activate_ack)
         self.assertGreaterEqual(closest,.65-1e-6)
         for name in names:self.assertLess(math.dist(poses[name][:3],docks[name][:3]),.13)
         return now
     def test_two_round_search_and_optical_rendezvous_reports(self):self.run_pipeline()
     def test_lost_task_ack_retries_without_duplicate_planning_or_execution(self):self.run_pipeline(drop_ack=True)
+    def test_lost_activation_ack_retries_without_duplicate_planning(self):self.run_pipeline(drop_activate_ack=True)
     def test_lost_stop_ack_retries_without_repeating_stop_action(self):self.run_pipeline(drop_stop_ack=True)
 
 if __name__=='__main__':unittest.main()

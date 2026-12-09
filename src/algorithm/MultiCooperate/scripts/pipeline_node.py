@@ -61,6 +61,9 @@ class PipelineNode:
         self.timer=rospy.Timer(rospy.Duration(.1),self.tick)
 
     def prepare(self,decision):
+        if self.endpoint.plan is not None:
+            (self.output/'cached_plan.json').write_text(json.dumps(dict(
+                scene_id=self.scene['scene_id'],robot=self.name,rounds=self.endpoint.plan),indent=2),encoding='utf-8')
         start_pose=None
         if self.endpoint.docked_rendezvous_id is not None:
             start_pose=next(d['poses'][self.name] for d in self.scene['rendezvous']
@@ -139,13 +142,17 @@ class PipelineNode:
             try:
                 if self.leader:
                     pending=self.leader.pending
-                    task_ack=(self.leader.phase=='distributing' and pending is not None and
+                    dispatch_phase=self.leader.phase
+                    task_ack=(dispatch_phase in ('distributing','continuing') and pending is not None and
                               msg.kind=='WRITE_CONFIRMED' and msg.request_id==pending['request_id'] and msg.peer_id==pending['peer_id'])
                     previous_results=dict(self.leader.results)
                     report_round=self.leader.round_id
                     self.leader.on_event(msg.kind,msg.request_id,msg.peer_id,msg.bits,msg.detail,now)
                     if task_ack:
-                        rospy.loginfo('[任务通信成功] 第%d轮，follower_%d 已确认收到任务',self.leader.round_id,msg.peer_id-1)
+                        if dispatch_phase=='distributing':
+                            rospy.loginfo('[完整计划已确认] follower_%d 已缓存全部%d轮任务',msg.peer_id-1,len(self.leader.rounds))
+                        else:
+                            rospy.loginfo('[轮次启用已确认] follower_%d 已从本机缓存准备第%d轮',msg.peer_id-1,self.leader.round_id)
                     for name,found in self.leader.results.items():
                         if name not in previous_results:
                             rospy.loginfo('[收到搜索汇报] 第%d轮，%s：%s；检出区域=%s',report_round,name,
@@ -155,6 +162,8 @@ class PipelineNode:
                         previous=self.endpoint.round_id
                         acknowledge=self.endpoint.receive(msg.bits)
                         if self.endpoint.round_id!=previous:self.last_task_at=now
+                        if msg.bits.startswith('01') and previous==0:
+                            rospy.loginfo('[完整计划已缓存] %s 共%d轮；等待START',self.name,len(self.endpoint.plan))
                         if acknowledge:
                             self.send_local(CommRequest.ACCEPT_WRITE,msg.request_id)
                             rospy.loginfo('[申请发送ACK] %s round=%d token=%s local_accept_ms=%.1f new_round=%s',
@@ -182,7 +191,9 @@ class PipelineNode:
         for action in self.endpoint.drain_actions():
             if action['kind']=='execute':
                 self.decisions.publish(String(data=json.dumps(action['decision'])))
-                rospy.loginfo('[出发指令已交付] 第%d轮，%s 开始本机路径执行',action['decision']['round_id'],self.name)
+                decision=action['decision']
+                rospy.loginfo('[出发指令已交付] 第%d轮，%s 区域/模式=%s，目的汇合点=G%02d；开始本机路径执行',
+                              decision['round_id'],self.name,[(v['region_id'],v['mode']) for v in decision['visits']],decision['rendezvous_id'])
             else:self.stops.publish(String(data='failed' if action['failed'] else 'complete'))
 
     def docked_geometry(self,names):
@@ -226,7 +237,11 @@ class PipelineNode:
             if receiving!=self.last_gate:self.gate.publish(Bool(data=receiving));self.last_gate=receiving
             link_ready=self.optical_at is not None and now-self.optical_at<3 and self.optical.get('ready') is True
             if self.awaiting_silent and now>=self.silent_deadline:self.fail('local silent acceptance timeout')
-            if self.endpoint.round_id==0 and now-self.created>self.startup_timeout:self.fail('pipeline startup timeout')
+            # The second follower waits through the first full plan and ACK.
+            # Use the advertised bounded operation time (including retries),
+            # rather than assuming both full plans fit the old single-round timer.
+            startup_bound=max(self.startup_timeout,2*(self.optical.get('operation_wait_bound',0.)+5.))
+            if self.endpoint.round_id==0 and now-self.created>startup_bound:self.fail('pipeline startup timeout')
             if not self.leader and self.last_task_at is not None and now-self.last_task_at>self.timeout:
                 if self.endpoint.phase not in ('complete','failed'):self.fail('local round timeout: missing START, return or next decision')
             if self.leader:
@@ -257,18 +272,28 @@ class PipelineNode:
             if phase!=self.last_phase:
                 rospy.logdebug('%s pipeline phase=%s round=%d',self.name,phase,self.leader.round_id if self.leader else self.endpoint.round_id)
                 if self.leader and phase=='distributing':
-                    rospy.loginfo('[开始任务下发] 第%d轮，依次向两台 follower 发送任务',self.leader.round_id)
+                    rospy.loginfo('[开始完整计划下发] 共%d轮，首次依次发送两艇全部计划；各艇载荷bit=%s',
+                                  len(self.leader.rounds),{n:len(b) for n,b in self.leader.session.tasks.items() if n!='leader'})
+                elif self.leader and phase=='continuing':
+                    rospy.loginfo('[启用缓存轮次] 第%d轮，仅发送7bit轮号控制载荷，不重发区域列表',self.leader.round_id)
                 if self.leader and phase=='starting':
-                    rospy.loginfo('[任务通信全部成功] 第%d轮，两台 follower 的 ACK 已收齐，开始发送 START',self.leader.round_id)
+                    rospy.loginfo('[本轮准备完成] 第%d轮，两台 follower 已确认就绪，开始发送 START',self.leader.round_id)
                 elif self.leader and phase=='exploring':
                     rospy.loginfo('[开始本轮探索] 第%d轮，等待三台搜索和返回',self.leader.round_id)
                 if phase=='failed':rospy.logerr('[流程失败] %s：%s',self.name,self.leader.error if self.leader else self.error)
-                elif phase=='complete' and self.leader:rospy.loginfo('[流程完成] %s；各轮结果：%s','找到目标' if self.leader.found else '未找到目标',json.dumps(self.leader.history))
+                elif phase=='complete' and self.leader:
+                    remaining=self.leader.rounds[self.leader.round_index+1:]
+                    rospy.loginfo('[流程完成] %s；执行%d/%d轮；未执行后续区域=%s；各轮结果：%s',
+                                  '找到目标' if self.leader.found else '未找到目标',len(self.leader.history),len(self.leader.rounds),
+                                  [v['region_id'] for r in remaining for visits in r['assignments'].values() for v in visits],
+                                  json.dumps(self.leader.history))
                 self.last_phase=phase
             if phase in ('complete','failed') and self.finished_at is None:self.finished_at=now
             if now-self.last_publish>=.5:
                 result=dict(robot=self.name,phase=phase,round_id=self.leader.round_id if self.leader else self.endpoint.round_id,
                             local_phase=self.endpoint.phase,local_found=self.endpoint.found,optical_ready=link_ready,
+                            cached_plan_rounds=len(self.endpoint.plan or []),
+                            rendezvous_id=None if self.endpoint.task.decision is None else self.endpoint.task.decision['rendezvous_id'],
                             receiver_enabled=receiving,execution_fresh=fresh,
                             execution_phase=self.execution.get('phase'),execution_round_id=self.execution.get('round_id'),
                             error=self.leader.error if self.leader else self.error,

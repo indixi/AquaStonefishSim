@@ -14,14 +14,15 @@ class CompactReportTest(unittest.TestCase):
         tree=ast.parse((Path(__file__).resolve().parents[1]/'scripts/robot_executor.py').read_text(encoding='utf-8'))
         cls=next(n for n in tree.body if isinstance(n,ast.ClassDef))
         method=next(n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name=='detect')
-        env={};exec(compile(ast.Module(body=[method],type_ignores=[]),'<detector>','exec'),env)
-        node=NS(lock=threading.RLock(),current_round=None,stopped=False,arrived=False,
+        logs=[];env={'rospy':NS(loginfo=lambda *a:logs.append(a))};exec(compile(ast.Module(body=[method],type_ignores=[]),'<detector>','exec'),env)
+        node=NS(name='leader',lock=threading.RLock(),current_round=None,stopped=False,arrived=False,
                 found_regions=set(),search_regions={2},found=False)
         detect=lambda region:env['detect'](node,NS(data=region))
         detect(2);self.assertFalse(node.found)
         node.current_round=1
         detect(1);self.assertFalse(node.found)
         detect(2);detect(2);self.assertEqual(node.found_regions,{2});self.assertTrue(node.found)
+        self.assertEqual(len(logs),1)
         node.current_round=2;node.search_regions={3};node.found_regions=set();node.found=False
         detect(2);self.assertFalse(node.found)
         node.arrived=True;detect(3);self.assertFalse(node.found)

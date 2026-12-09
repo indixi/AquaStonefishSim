@@ -79,6 +79,8 @@ class ExecutorNode:
     def detect(self,msg):
         with self.lock:
             if self.current_round is not None and not self.stopped and not self.arrived and msg.data in self.search_regions:
+                if msg.data not in self.found_regions:
+                    rospy.loginfo('[发现目标] 第%d轮，%s 进入目标区域R%02d；完成本轮路径后汇合汇报',self.current_round,self.name,msg.data)
                 self.found_regions.add(msg.data);self.found=True
     def stop(self,msg,generation=None):
         with self.lock:
@@ -113,6 +115,7 @@ class ExecutorNode:
                     decision=self.pending;self.pending=None;self.current_round=decision["round_id"]
                     self.executor=RouteExecutor(self.scene,self.name,decision,pose,self.config)
                     self.search_regions={v['region_id'] for v in decision['visits']}
+                    self.rendezvous_id=decision['rendezvous_id']
                     self.found_regions=set();self.found=False
                     self.error=None;self.arrived=False
                     self.motion_logged=False;self.return_logged=False
@@ -141,7 +144,9 @@ class ExecutorNode:
                     rospy.loginfo('[开始移动] 第%d轮，%s 里程计已检测到平面移动',self.current_round,self.name)
                     self.motion_logged=True
                 if self.arrived and not self.return_logged:
-                    rospy.loginfo('[返回汇合点] 第%d轮，%s 已完成路径并到位；本机结果：%s',self.current_round,self.name,'找到目标' if self.found else '未找到目标')
+                    rospy.loginfo('[返回汇合点] 第%d轮，%s 已到G%02d；分配区域=%s；本机结果：%s；检出区域=%s',
+                                  self.current_round,self.name,self.rendezvous_id,sorted(self.search_regions),
+                                  '找到目标' if self.found else '未找到目标',sorted(self.found_regions))
                     self.return_logged=True
                 if t-self.last_status>.2:
                     payload=dict(round_id=self.current_round,phase=result["phase"],arrived=result["arrived"])
