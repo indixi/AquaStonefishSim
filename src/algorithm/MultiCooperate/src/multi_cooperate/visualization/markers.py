@@ -35,6 +35,22 @@ def line(ns,mid,points,depth,color,width=0.025):
     m.scale.x=width
     m.points=[Point(float(p[0]),float(p[1]),depth) for p in points]
     return m
+def dashed(ns,mid,points,depth,color,width=.014,dash=.16,gap=.10):
+    m=marker(ns,mid,Marker.LINE_LIST,depth,color,.65);m.scale.x=width
+    offset=0.
+    for a,b in zip(points,points[1:]):
+        length=math.dist(a,b)
+        if length<1e-10:continue
+        travelled=0.
+        while travelled<length-1e-10:
+            phase=offset%(dash+gap)
+            step=min(length-travelled,(dash if phase<dash else dash+gap)-phase)
+            if phase<dash and step>1e-10:
+                m.points.extend(Point(a[0]+(b[0]-a[0])*t/length,a[1]+(b[1]-a[1])*t/length,depth)
+                                for t in (travelled,travelled+step))
+            travelled+=max(step,1e-9);offset+=max(step,1e-9)
+    return m
+
 def label(ns,mid,text,point,depth,color=(1,1,1),size=0.17):
     m=marker(ns,mid,Marker.TEXT_VIEW_FACING,depth,color)
     m.text=text; m.scale.z=size
@@ -44,23 +60,29 @@ def scene_markers(scene,trial=None,orientations=None):
     out=MarkerArray(); z=scene["depth"]
     orientations=orientations or {}
     xmin,xmax,ymin,ymax=scene['bounds']
-    floor=marker('map_floor',0,Marker.CUBE,z,(.055,.085,.12),.85)
+    floor=marker('map_floor',0,Marker.CUBE,z,(.035,.055,.085),.95)
     floor.pose.position=Point((xmin+xmax)/2,(ymin+ymax)/2,z+.18)
     floor.scale.x=xmax-xmin;floor.scale.y=ymax-ymin;floor.scale.z=.025
-    grid=marker('map_grid',0,Marker.LINE_LIST,z,(.22,.31,.39),.35);grid.scale.x=.008
+    grid=marker('map_grid',0,Marker.LINE_LIST,z,(.18,.27,.35),.24);grid.scale.x=.008
     for x in range(math.ceil(xmin),math.floor(xmax)+1):grid.points.extend([Point(x,ymin,z+.15),Point(x,ymax,z+.15)])
     for y in range(math.ceil(ymin),math.floor(ymax)+1):grid.points.extend([Point(xmin,y,z+.15),Point(xmax,y,z+.15)])
     out.markers.extend([floor,grid,line('map_extent',0,[(xmin,ymin),(xmax,ymin),(xmax,ymax),(xmin,ymax),(xmin,ymin)],z+.14,(.32,.45,.54),.018)])
+    out.markers.append(label('scene_legend',0,'SEARCH MISSION  |  {} regions'.format(len(scene['regions'])),
+                             [xmin+2.0,ymin-.55],z-.2,(.85,.93,1.),.22))
+    out.markers.append(label('scene_legend',1,'Fill: target probability   /   Solid: coverage   /   Dashed: transit',
+                             [(xmin+xmax)/2,ymax+.45],z-.2,(.6,.72,.82),.15))
+    for i,robot in enumerate(scene['robots']):
+        out.markers.append(label('scene_legend',i+2,robot['name'],[xmax-3.5+i*1.4,ymin-.55],z-.2,PALETTE[i%4],.17))
     max_probability=max(r['probability'] for r in scene['regions'])
     for i,r in enumerate(scene["regions"]):
         v=r["vertices"]; p=r["probability"]
         strength=p/max_probability if max_probability else 0.
-        color=(.15,.38+.30*strength,.52+.25*strength)
+        color=(.12+.12*strength,.38+.38*strength,.55+.28*strength)
         m=marker("regions",i,Marker.TRIANGLE_LIST,z,color,.22+.23*strength)
         m.points=[Point(float(q[0]),float(q[1]),z+.08) for j in range(1,len(v)-1) for q in (v[0],v[j+1],v[j])]
         out.markers.extend([m,line("boundaries",i,v+[v[0]],z,color)])
         center=[sum(q[k] for q in v)/len(v) for k in (0,1)]
-        out.markers.append(label("region_labels",i,"R{:02d}  {:.1f}%\n{:.2f} m^2".format(r["id"],100*p,r["area"]),center,z-.22,(.80,.92,.97),.16))
+        out.markers.append(label("region_labels",i,"R{:02d}  {:.1f}%".format(r["id"],100*p),center,z-.38,(.88,.95,1.),.14))
         if trial and trial["target_region_id"]==r["id"]:
             out.markers.append(line("target_truth",i,v+[v[0]],z-.01,(1.,.48,.38),.045))
     for i,r in enumerate(scene["robots"]):
@@ -71,7 +93,7 @@ def scene_markers(scene,trial=None,orientations=None):
     for g in scene["rendezvous"]:
         poses=list(g['poses'].values())
         center=[sum(p[k] for p in poses)/len(poses) for k in (0,1)]
-        out.markers.append(label('meeting_labels',g['id'],'G{}  RENDEZVOUS'.format(g['id']),[center[0],center[1]-.65],z-.15,(.66,.75,.83),.14))
+        out.markers.append(label('meeting_labels',g['id'],'G{}'.format(g['id']),[center[0],center[1]-.65],z-.15,(.66,.75,.83),.14))
         for name,pose in g["poses"].items():
             x,y,rz,yaw=pose
             m=marker("rendezvous",idx,Marker.ARROW,rz,(.61,.72,.79),.55)
@@ -83,13 +105,13 @@ def scene_markers(scene,trial=None,orientations=None):
 def plan_markers(result,depth,color):
     out=MarkerArray()
     for i,c in enumerate(result["coverage"]):
-        out.markers.extend([line("coverage",i,c["points"],depth-0.03,color,0.025),
+        out.markers.extend([line("coverage",i,c["points"],depth-0.03,color,0.019),
             label("coverage_times",i,"R{} M{} {:.1f}s".format(c["region_id"],c["mode"],c["time"]),c["entry"],depth-0.25,color,.13)])
         for key,col in (("entry",(0.1,1,0.1)),("exit",(1,0.1,0.1))):
             m=marker(key,i,Marker.SPHERE,depth,col);m.scale.x=m.scale.y=m.scale.z=0.075
             m.pose.position=Point(c[key][0],c[key][1],depth-0.03);out.markers.append(m)
     for i,t in enumerate(result["transit"]):
-        out.markers.append(line("transit",i,t["points"],depth-0.02,color,0.022))
+        out.markers.append(dashed("transit",i,t["points"],depth-0.02,color))
     if result["coverage"]:
         out.markers.append(label("total_time",0,"{} total {:.1f}s".format(result["robot"],result["total_time"]),result["coverage"][0]["entry"],depth-0.5,color))
     return out

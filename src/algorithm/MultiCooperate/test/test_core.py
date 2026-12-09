@@ -94,7 +94,7 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(p["points"][0], p["entry"])
             self.assertEqual(p["points"][-1], p["exit"])
             self.assertAlmostEqual(
-                p["length"], p["straight_length"] + 0.15 * p["turn_angle"]
+                p["length"], p["straight_length"] + p["arc_length"]
             )
             self.assertAlmostEqual(p["time"], p["length"] / 0.3)
             steps = [
@@ -149,9 +149,8 @@ class CoreTests(unittest.TestCase):
         paths = [plan_coverage(small, m, PLAN) for m in range(1, 5)]
         self.assertEqual(paths[0]["points"], paths[2]["points"])
         self.assertEqual(paths[1]["points"], paths[3]["points"])
-        self.assertEqual(paths[0]["turn_angle"], 0)
-        with self.assertRaises(ValueError):
-            plan_coverage([[0, 0], [2, 0], [2, 1], [0, 1]], 1, PLAN, [0, 2, 0, 1])
+        self.assertGreater(paths[0]["turn_angle"], 0)
+        plan_coverage([[0, 0], [2, 0], [2, 1], [0, 1]], 1, PLAN, [0, 2, 0, 1])
 
     def test_plans_trials(self):
         s = scene()

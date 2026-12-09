@@ -6,7 +6,7 @@ Panels:
 Visualization Manager:
   Class: ''
   Global Options:
-    Background Color: 16; 22; 32
+    Background Color: 12; 18; 28
     Fixed Frame: world_ned
     Frame Rate: 30
   Displays:

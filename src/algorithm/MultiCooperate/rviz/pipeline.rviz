@@ -6,7 +6,7 @@ Panels:
 Visualization Manager:
   Class: ''
   Global Options:
-    Background Color: 16; 22; 32
+    Background Color: 12; 18; 28
     Fixed Frame: world_ned
     Frame Rate: 30
   Displays:
@@ -59,21 +59,21 @@ Visualization Manager:
     Topic: /leader/planning/actual
     Color: 255; 180; 50
     Line Style: Billboards
-    Line Width: 0.035
+    Line Width: 0.025
   - Class: rviz/Path
     Name: follower_1 actual trajectory
     Enabled: true
     Topic: /follower_1/planning/actual
     Color: 80; 190; 255
     Line Style: Billboards
-    Line Width: 0.035
+    Line Width: 0.025
   - Class: rviz/Path
     Name: follower_2 actual trajectory
     Enabled: true
     Topic: /follower_2/planning/actual
     Color: 199; 135; 245
     Line Style: Billboards
-    Line Width: 0.035
+    Line Width: 0.025
   Tools:
   - Class: rviz/Interact
   - Class: rviz/MoveCamera
