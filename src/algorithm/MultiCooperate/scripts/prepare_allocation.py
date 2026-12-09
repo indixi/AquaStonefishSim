@@ -35,7 +35,7 @@ def prepare(args, config, task):
     scene = prepare_shared_scene(args.config, args.output)
     output = Path(args.output)
     cache_path = output / 'allocation_costs.json'
-    cache_key = dict(version=2, scene_id=scene['scene_id'], task=task)
+    cache_key = dict(version=3, scene_id=scene['scene_id'], task=task)
     problem = None
     if cache_path.exists():
         cache = json.loads(cache_path.read_text(encoding='utf-8'))

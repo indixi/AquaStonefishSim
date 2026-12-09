@@ -5,6 +5,15 @@ from multi_cooperate.regions.geometry import point_in_region
 from test_core import PLAN, scene
 
 class InsideCoverageTest(unittest.TestCase):
+    def test_entry_goes_directly_across_first_scan_row(self):
+        for mode in range(1,5):
+            plan=plan_coverage([[0,0],[2,0],[2,1],[0,1]],mode,PLAN)
+            entry=plan['entry']
+            # First motion crosses the interior, not along the perimeter.
+            self.assertAlmostEqual(plan['points'][1][1],entry[1])
+            self.assertGreater(abs(plan['points'][1][0]-entry[0]),0)
+            self.assertFalse(plan['boundary_pass'])
+
     def test_all_modes_stay_inside_slanted_and_tight_regions(self):
         for vertices in ([[0,0],[2,0],[2,1],[0,1]], [[0,0],[5,.3],[.7,2]], [[0,0],[1,0],[.3,.1]]):
             for mode in range(1,5):

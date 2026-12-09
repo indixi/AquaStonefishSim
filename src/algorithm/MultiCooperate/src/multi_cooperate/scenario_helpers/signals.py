@@ -4,7 +4,7 @@ import math
 DEFAULTS=dict(stable_frames=3,stable_seconds=.08,max_image_gap=.2,
               start_off_seconds=.3,start_green_seconds=.45,start_tail_seconds=.2,
               start_min_green=.25,start_min_off=.12,start_confirm_timeout=2.,
-              departure_beacon_seconds=3.,sync_period=.2,sync_pairs=3,
+              departure_beacon_seconds=3.,sync_period=.3,sync_pairs=3,
               sync_settle_seconds=.25,sync_clear_timeout=5.)
 
 

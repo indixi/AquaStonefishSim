@@ -43,8 +43,8 @@ class CoreTests(unittest.TestCase):
     def test_band_count_and_outer_offsets(self):
         _, lines = scanlines([[0, 0], [3, 0], [3, 1.5], [0, 1.5]], PLAN)
         self.assertEqual(len(lines), 4)
-        self.assertAlmostEqual(lines[0][0][1], 0.24)
-        self.assertAlmostEqual(lines[-1][0][1], 1.26)
+        self.assertAlmostEqual(lines[0][0][1], 0.1875)
+        self.assertAlmostEqual(lines[-1][0][1], 1.3125)
 
     def test_generation_parameters_round_trip(self):
         s = scene()
@@ -149,7 +149,9 @@ class CoreTests(unittest.TestCase):
         paths = [plan_coverage(small, m, PLAN) for m in range(1, 5)]
         self.assertEqual(paths[0]["points"], paths[2]["points"])
         self.assertEqual(paths[1]["points"], paths[3]["points"])
-        self.assertGreater(paths[0]["turn_angle"], 0)
+        self.assertEqual(paths[0]["turn_angle"], 0)
+        self.assertAlmostEqual(paths[0]["length"], 1.0)
+        self.assertFalse(paths[0]["boundary_pass"])
         plan_coverage([[0, 0], [2, 0], [2, 1], [0, 1]], 1, PLAN, [0, 2, 0, 1])
 
     def test_plans_trials(self):

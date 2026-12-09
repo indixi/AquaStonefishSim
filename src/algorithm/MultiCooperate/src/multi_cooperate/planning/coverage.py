@@ -1,4 +1,4 @@
-"""Convex-region coverage: clipped sweeps and an internal rounded boundary pass."""
+"""Convex-region coverage: direct clipped sweeps with internal rounded turns."""
 import math
 from multi_cooperate.planning.parameters import check_planning
 from multi_cooperate.planning.turns import arc, in_bounds, metrics, sample
@@ -18,28 +18,30 @@ def frame(vertices):
 def scanlines(vertices, planning):
     theta=frame(vertices);u,v=math.cos(theta),math.sin(theta)
     poly=[(x*u+y*v,-x*v+y*u) for x,y in vertices]
-    low,high=min(y for x,y in poly),max(y for x,y in poly)
-    # Reserve at least 10% of swath for rounding displacement.
+    # Partition at vertex heights: each slab has two linear side boundaries.
+    # Bound the displacement of BOTH row endpoints, not just the perpendicular
+    # gap, so acute corners remain inside the sensor swath without a perimeter lap.
     ds=planning['sw']*min(1-planning['overlap'],.8)
-    count=max(1,math.ceil((high-low)/ds))
-    centers=([(low+high)/2] if count==1 else
-             [low+ds/2+i*(high-low-ds)/(count-1) for i in range(count)])
-    lines=[]
-    for y in centers:
+    levels=[]
+    for y in sorted(y for x,y in poly):
+        if not levels or y-levels[-1]>1e-12:levels.append(y)
+
+    def endpoints(y):
         xs=[]
         for (x1,y1),(x2,y2) in edges(poly):
             if abs(y2-y1)>1e-12 and min(y1,y2)-1e-12<=y<=max(y1,y2)+1e-12:
                 xs.append(x1+(y-y1)*(x2-x1)/(y2-y1))
-        lines.append([[x*u-y*v,x*v+y*u] for x in (min(xs),max(xs))])
+        return min(xs),max(xs)
+
+    lines=[]
+    for low,high in zip(levels,levels[1:]):
+        left0,right0=endpoints(low);left1,right1=endpoints(high)
+        span=max(math.hypot(high-low,left1-left0),math.hypot(high-low,right1-right0))
+        count=max(1,math.ceil(span/ds))
+        for i in range(count):
+            y=low+(i+.5)*(high-low)/count
+            lines.append([[x*u-y*v,x*v+y*u] for x in endpoints(y)])
     return theta,lines
-
-
-def boundary_cycle(entry, vertices):
-    # Insert the sweep entry into its supporting boundary edge, then walk once.
-    def distance(a,b):
-        return abs((b[0]-a[0])*(entry[1]-a[1])-(b[1]-a[1])*(entry[0]-a[0]))/math.dist(a,b)
-    edge=min(range(len(vertices)),key=lambda i:distance(vertices[i],vertices[(i+1)%len(vertices)]))
-    return [entry]+[vertices[(edge+1+i)%len(vertices)] for i in range(len(vertices))]+[entry]
 
 
 def rounded_path(raw, radius, deviation):
@@ -83,11 +85,11 @@ def plan_coverage(vertices, mode, planning, bounds=None):
     sweep=[]
     for i,line in enumerate(lines):
         sweep.extend(reversed(line) if (i+(mode in (2,4)))%2 else line)
-    # The original polygon remains the searched area, including acute corners.
-    # Boundary + clipped rows cover it within ds/2; fillets use only spare swath.
+    # Direct sweeps cover each linear slab within ds/2. Fillets consume only
+    # spare swath; no preliminary boundary traversal is inserted.
     ds=planning['sw']*min(1-planning['overlap'],.8)
     deviation=(planning['sw']-ds)*.45
-    raw=boundary_cycle(sweep[0],vertices)+sweep[1:]
+    raw=sweep
     pieces=rounded_path(raw,planning['turn_radius'],deviation)
     points=[];straight=angle=length=arc_length=0.;radii=[]
     for part,r in pieces:
@@ -100,4 +102,4 @@ def plan_coverage(vertices, mode, planning, bounds=None):
     return dict(mode=mode,points=points,entry=points[0],exit=points[-1],
                 straight_length=straight,turn_angle=angle,arc_length=arc_length,
                 turn_radii=radii,length=length,time=length/planning['coverage_speed'],
-                boundary_pass=True)
+                boundary_pass=False)
