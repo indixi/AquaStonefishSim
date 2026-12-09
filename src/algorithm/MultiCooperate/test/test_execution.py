@@ -1,4 +1,5 @@
 import math
+import random
 import unittest
 from pathlib import Path
 
@@ -10,9 +11,65 @@ from multi_cooperate.execution.avoidance import safe_velocity
 from multi_cooperate.execution.follower import DEFAULTS
 from multi_cooperate.interfaces import generate_scene
 from multi_cooperate.allocation.fixed import RoundCoordinator
+from multi_cooperate.planning.transit import ConvexObstacle
 
 
 class ExecutionTests(unittest.TestCase):
+    def test_boundary_entry_with_millimeter_tracking_noise(self):
+        scene, _ = fixture()
+        robot = scene["robots"][0]
+        decision = dict(round_id=1, rendezvous_id=1,
+                        visits=[dict(region_id=scene["regions"][0]["id"], mode=1)])
+        for noise in (0.001, 0.003):
+            with self.subTest(noise=noise):
+                executor = RouteExecutor(scene, robot["name"], decision, robot["pose"], {})
+                points = executor.sections[0][1]
+                entry = points[-1]
+                obstacle = ConvexObstacle(scene["regions"][0]["vertices"])
+                normal = min(obstacle.faces, key=lambda f: abs(sum(
+                    (entry[k] - f[0][k]) * f[2][k] for k in (0, 1))))[2]
+                pose = [entry[k] + 0.15 * normal[k] for k in (0, 1)] + robot["pose"][2:]
+                executor.point = len(points) - 2
+                velocity = [0.0, 0.0]
+                rng = random.Random(12)
+                for _ in range(100):
+                    measured = [pose[k] + rng.uniform(-noise, noise) for k in (0, 1)] + pose[2:]
+                    result = executor.update(measured, velocity, [], 0.05)
+                    if result["phase"] == "coverage":
+                        break
+                    # First-order velocity response rather than perfect tracking.
+                    for k in (0, 1):
+                        velocity[k] += 0.125 * (result["velocity"][k] - velocity[k])
+                        pose[k] += 0.05 * velocity[k]
+                    pose[3] += 0.05 * result["velocity"][3]
+                self.assertEqual(result["phase"], "coverage")
+                self.assertLessEqual(math.dist(measured[:2], entry), executor.cfg["waypoint_tolerance"])
+                self.assertGreater(math.hypot(*result["velocity"][:2]), 0)
+
+    def test_access_tolerance_is_local_to_endpoint_region(self):
+        scene, _ = fixture()
+        robot = scene["robots"][0]
+        executor = RouteExecutor(scene, robot["name"], dict(visits=[], rendezvous_id=1), robot["pose"], {})
+        executor.obstacles = [ConvexObstacle([[0, -1], [1, -1], [1, 1], [0, 1]])]
+        entry_path = [[-1, 0], [-1e-8, 0], [0, 0]]
+        self.assertTrue(executor._clear([-0.002, 0.002], [0, 0], entry_path, 2))
+        self.assertFalse(executor._clear([-0.2, 0.2], [0, 0], entry_path, 2))
+        # Ordinary transit edges must still avoid every region.
+        self.assertFalse(executor._clear([-0.002, 0], [0.002, 0], [[-1, 0], [2, 0]], 1))
+        # An adjacent non-target region cannot inherit the access exception.
+        executor.obstacles.append(ConvexObstacle([[-0.0015, -0.01], [-0.0005, -0.01],
+                                                  [-0.0005, 0.01], [-0.0015, 0.01]]))
+        self.assertFalse(executor._clear([-0.002, 0], [0, 0], entry_path, 2))
+
+    def test_boundary_exit_allows_small_tracking_error(self):
+        scene, _ = fixture()
+        robot = scene["robots"][0]
+        executor = RouteExecutor(scene, robot["name"], dict(visits=[], rendezvous_id=1), robot["pose"], {})
+        executor.obstacles = [ConvexObstacle([[0, -1], [1, -1], [1, 1], [0, 1]])]
+        path = [[0, 0], [-1e-8, 0], [-1, 0]]
+        self.assertTrue(executor._clear([0.002, 0.002], [-1e-8, 0], path, 1))
+        self.assertFalse(executor._clear([0.2, 0.2], [-1e-8, 0], path, 1))
+
     def test_default_three_vehicle_mission(self):
         self._run_mission(False)
 

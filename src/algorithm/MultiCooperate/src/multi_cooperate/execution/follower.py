@@ -129,13 +129,16 @@ class RouteExecutor:
         for o in self.obstacles:
             if not o.intersects(a, b):
                 continue
-            # Only the planned first/last short access edge may enter its own
-            # region. A diversion must stay on that edge while inside it.
+            # Only the planned first/last access edge may enter its own region.
+            # Boundary portals are just 1e-8 m outside the polygon: requiring
+            # numerical collinearity here would prevent handoff under normal
+            # odometry/tracking error. Use the same tolerance as waypoint
+            # arrival, bounded to this access segment (including its ends).
             own_start = index == 1 and o.intersects(points[0], points[0])
             own_end = index == len(points) - 1 and o.intersects(points[-1], points[-1])
             if own_start or own_end:
                 p, q = points[max(0, index - 1)], points[index]
-                if max(distance_to_segment(x, p, q) for x in (a, b)) <= 1e-5:
+                if max(distance_to_segment(x, p, q) for x in (a, b)) <= self.cfg["waypoint_tolerance"]:
                     continue
             return False
         return True
