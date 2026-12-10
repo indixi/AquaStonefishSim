@@ -15,7 +15,8 @@ from collections import Counter,deque
 from dataclasses import dataclass
 import math
 from optical_comm.codecs.base import OFF,UNKNOWN,Hue1BitCodec
-from optical_comm.protocol.frame import FrameError,Kind,MAX_ADDRESS
+from optical_comm.protocol.frame import Frame,FrameError,Kind,MAX_ADDRESS
+from .ack_pulse import AckPulse
 
 def _trace(owner, kind, **data):
     """Optional, read-only observer; diagnostics must never break the link."""
@@ -44,7 +45,10 @@ class Timing:
             raise ValueError("invalid sampling window")
 
 class Transmitter:
-    def __init__(self,codec,frames,timing,ack_without_preamble=False,result_frames=None):
+    def __init__(self,codec,frames,timing,ack_without_preamble=False,result_frames=None,ack_pulse=False):
+        if ack_pulse and not isinstance(codec,Hue1BitCodec):
+            raise ValueError('pulse ACK requires hue_1bit')
+        self.ack_pulse=ack_pulse
         if ack_without_preamble and not isinstance(codec,Hue1BitCodec):
             raise ValueError("ack_without_preamble requires hue_1bit")
         self.codec,self.frames,self.timing=codec,frames,timing
@@ -56,21 +60,27 @@ class Transmitter:
         self.frame_number=0
 
     def _preamble(self,frame):
+        if self.ack_pulse and frame.kind==Kind.ACK:return ()
         if self.result_frames is not None and frame.kind==Kind.REPLY:return ()
         if self.ack_without_preamble and frame.kind==Kind.ACK:return ()
         return (self.codec.sync_symbol,OFF)*self.timing.preamble_pairs
 
     def _bits(self,frame):
+        if self.ack_pulse and frame.kind==Kind.ACK:return ''
         frames=self.result_frames if self.result_frames is not None and frame.kind==Kind.REPLY else self.frames
         return frames.encode(frame)
 
+    def _data(self,frame):
+        if self.ack_pulse and frame.kind==Kind.ACK:return ('GREEN',)
+        return self.codec.encode(self._bits(frame))
+
     def duration(self,frame):
-        count=len(self.codec.encode(self._bits(frame)))
+        count=len(self._data(frame))
         return (2*self.timing.guard_symbols+len(self._preamble(frame))+count)*self.timing.period
 
     def start(self,frame,now):
         if self.busy:raise ValueError("transmitter is busy")
-        data=self.codec.encode(self._bits(frame))
+        data=self._data(frame)
         self._states=(OFF,)*self.timing.guard_symbols+self._preamble(frame)+data+(OFF,)*self.timing.guard_symbols
         self._frame=frame;self._start=now;self._last_time=None;self.busy=True
         self._trace_index=None
@@ -105,7 +115,12 @@ class Transmitter:
         self.busy=False;self._frame=None
 
 class Receiver:
-    def __init__(self,codec,frames,timing):
+    def __init__(self,codec,frames,timing,ack_pulse=False):
+        if ack_pulse and not isinstance(codec,Hue1BitCodec):
+            raise ValueError('pulse ACK requires hue_1bit')
+        self.ack_pulse=ack_pulse
+        self._pulse=AckPulse(timing)
+        self._ack_delivered=False
         self.codec,self.frames,self.timing=codec,frames,timing
         self.errors=0;self.last_error="";self.last_error_detail={}
         self.sync_candidates_seen=0;self.sync_rejections=0;self.frames_received=0
@@ -130,6 +145,7 @@ class Receiver:
                 raise ValueError("ACK peer address outside 2-bit range")
         if peer_id!=self._ack_peer:
             self._ack_peer=peer_id
+            self._ack_delivered=False
             self._ack_first_blue=None if peer_id is None else ('11'+format(peer_id,'02b')+'0').index('0')
             self.reset()
 
@@ -137,15 +153,19 @@ class Receiver:
     def ack_sync_status(self):
         return dict(peer=self._ack_peer,off_edges=self.ack_off_edges,header_edges=self.ack_header_edges,
                     rejected_edges=self.ack_edge_rejections,last_method=self.ack_last_method,
-                    last_rejection=self.ack_last_rejection)
+                    last_rejection=self.ack_last_rejection,
+                    mode='green_off_pulse' if self.ack_pulse else 'frame',
+                    pulse_stage=self._pulse.stage if self.ack_pulse else None)
 
     @property
     def phase(self):
         if self._result_peer is not None:return 'RECEIVING_RESULT' if self.body_start is not None else 'WAIT_RESULT_EDGE'
+        if self.ack_pulse and self._ack_peer is not None:return 'ACK_PULSE_'+self._pulse.stage.upper()
         if self._ack_peer is not None:return 'RECEIVING_ACK' if self.body_start is not None else 'WAIT_ACK_EDGE'
         return 'RECEIVING_FRAME' if self.body_start is not None else 'SEARCHING_SYNC'
 
     def reset(self):
+        self._pulse.reset()
         self.history=deque();self.candidates=[]
         self.body_start=None;self.index=0;self.bits="";self.expected=None
         self._last_symbol=None;self._last_time=None
@@ -248,6 +268,18 @@ class Receiver:
         # Project semantics: UNKNOWN means OFF, even when the classifier has
         # zero color confidence. This is an OFF decision, not a color vote.
         if symbol==UNKNOWN:symbol,confidence=OFF,1.0
+        if self.ack_pulse and self._ack_peer is not None:
+            if self._ack_delivered:return None
+            if self._pulse.observe(now,symbol,confidence):
+                self._ack_delivered=True
+                self.ack_last_method='green_off_pulse'
+                self.frames_received+=1
+                # Address is local context, never transmitted in this pulse.
+                frame=Frame(Kind.ACK,self._ack_peer)
+                _trace(self,'rx_frame',mono=now,frame_kind='ACK',address=self._ack_peer,
+                       bits='',payload='',crc_ok=None,method='green_off_pulse')
+                return frame
+            return None
         if self._result_peer is not None and self._result_delivered:return None
         if self.history and now<self.history[-1][0]:
             self._error("observation time moved backwards")

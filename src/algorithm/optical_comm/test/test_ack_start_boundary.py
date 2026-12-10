@@ -9,10 +9,11 @@ from optical_comm.protocol.frame import Frame, FrameCodec, Kind
 
 
 class AckStartBoundaryTest(unittest.TestCase):
-    def exchange(self, camera_hz, camera_phase, guarded=True):
+    def exchange(self, camera_hz, camera_phase, guarded=True, pulse=False):
         codec, frames, timing = make_codec('hue_1bit'), FrameCodec(8, 8), Timing()
-        follower_tx = Transmitter(codec, frames, timing, ack_without_preamble=True)
-        leader_rx = Receiver(codec, frames, timing)
+        if pulse:timing = Timing(period=.3)
+        follower_tx = Transmitter(codec, frames, timing, ack_without_preamble=True, ack_pulse=pulse)
+        leader_rx = Receiver(codec, frames, timing, ack_pulse=pulse)
         leader_rx.set_ack_context(2)
         leader_signals, follower_signals = ScenarioSignals(1), ScenarioSignals(2)
         leader_signals.update(1, 'armed', True, 0.)
@@ -72,6 +73,14 @@ class AckStartBoundaryTest(unittest.TestCase):
         self.assertLess(ack_at, ack_finished)
         self.assertLess(first_green, ack_at + .6 + .3)
         self.assertEqual(starts, [])
+
+    def test_pulse_ack_preserves_real_scheduler_and_start_boundary(self):
+        for hz in (19, 25, 30):
+            for phase in (0., .25, .5, .75):
+                target, received, starts, ack_at, ack_finished, first_green = self.exchange(hz, phase, pulse=True)
+                self.assertEqual(received, [target])
+                self.assertEqual(starts, ['START'])
+                self.assertLess(ack_at, ack_finished)
 
 
 if __name__ == '__main__':

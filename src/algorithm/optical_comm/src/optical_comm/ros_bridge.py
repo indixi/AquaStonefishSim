@@ -30,6 +30,8 @@ class OpticalCommNode:
         self.role=rospy.get_param("~role")
         self.scene_auxiliary=rospy.get_param('~scene_auxiliary',False)
         self.ack_without_preamble=rospy.get_param('~ack_without_preamble',False)
+        self.ack_pulse=rospy.get_param('~ack_pulse',False)
+        if type(self.ack_pulse) is not bool:raise ValueError('ack_pulse must be boolean')
         if type(self.scene_auxiliary) is not bool or type(self.ack_without_preamble) is not bool:raise ValueError('auxiliary/ACK flags must be boolean')
         self.aux=AuxiliaryLights() if self.scene_auxiliary else None
         self.controlled_receiver=rospy.get_param("~controlled_receiver",False)
@@ -62,10 +64,10 @@ class OpticalCommNode:
             catalog=json.loads(Path(result_catalog).read_text(encoding='utf-8'))
             self.result_frames=ResultCodec(len(catalog['regions']),catalog['max_results'])
         self.tx=Transmitter(self.codec,self.frames,self.timing,ack_without_preamble=self.ack_without_preamble,
-                            result_frames=self.result_frames)
-        self.rx=Receiver(self.codec,self.frames,self.timing)
+                            result_frames=self.result_frames,ack_pulse=self.ack_pulse)
+        self.rx=Receiver(self.codec,self.frames,self.timing,ack_pulse=self.ack_pulse)
         protocol_cfg=derive_protocol_config(self.codec,self.frames,self.timing,self.turnaround,cfg,self.ack_after_accept,
-                                            self.ack_without_preamble,self.result_frames)
+                                            self.ack_without_preamble,self.result_frames,ack_pulse=self.ack_pulse)
         _,longest=frame_durations(self.codec,self.frames,self.timing)
         # Upper bound for one WRITE or READ including every retry; demo clients wait this long.
         self.operation_wait_bound=(protocol_cfg.max_retries+1)*(max(protocol_cfg.ack_timeout,protocol_cfg.read_timeout)+longest+self.turnaround)+protocol_cfg.ack_timeout
@@ -189,10 +191,11 @@ class OpticalCommNode:
         self._trace('camera',**data)
 
     def _sync_ack_context(self):
-        if not getattr(self,'ack_without_preamble',False) and getattr(self,'result_frames',None) is None:return
+        contextual_ack=getattr(self,'ack_without_preamble',False) or getattr(self,'ack_pulse',False)
+        if not contextual_ack and getattr(self,'result_frames',None) is None:return
         pending=self.protocol.pending
         waiting=pending is not None and pending.deadline is not None
-        if getattr(self,'ack_without_preamble',False):
+        if contextual_ack:
             peer=pending.frame.address if waiting and pending.frame.kind.name=='WRITE' else None
             self.rx.set_ack_context(peer)
         result_frames=getattr(self,'result_frames',None)
@@ -364,6 +367,7 @@ class OpticalCommNode:
             if now-self._last_status>=1:
                 state={"ready":ready,"role":self.role,"node_id":self.node_id,"vehicle":self.vehicle,
                        "scene_auxiliary":self.scene_auxiliary,"ack_without_preamble":self.ack_without_preamble,
+                       "ack_pulse":self.ack_pulse,
                        "controlled_receiver":self.controlled_receiver,"receiver_enabled":self.receiver_enabled,
                        "frame_format":self.frame_format,"ack_after_accept":self.ack_after_accept,
                        "compact_results":self.result_frames is not None,

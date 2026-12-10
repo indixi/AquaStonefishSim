@@ -1,6 +1,9 @@
 # Optional paper IV-B / IV-E hue profile. Provisional synthetic-test settings;
 # calibrate centers, exposure and min_pixels against the actual scene/camera.
 codec: hue_1bit
+# Context-bound ACK: OFF -> GREEN -> OFF, one timing.period for GREEN.
+# No address, length, type or CRC is transmitted; both ends must agree.
+ack_pulse: true
 vision_mode: hue
 symbols:
   BLUE: {rgb: [0.0, 0.0, 1.0], brightness: 1.0}
